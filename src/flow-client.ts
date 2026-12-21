@@ -1,0 +1,344 @@
+// Pure Yunxiao Flow (Pipeline CI/CD) OpenAPI client. No imports from 'orca' or 'node:*'.
+
+import type {
+  FlowJobLog,
+  FlowPipeline,
+  FlowPipelineJob,
+  FlowPipelineRunDetail,
+  FlowPipelineRunSummary,
+  FlowPipelineStage,
+  FlowStatusFilter,
+  PaginationMeta
+} from './protocol'
+import {
+  asRecord,
+  asString,
+  buildQueryString,
+  computePaginationMeta,
+  createYunxiaoTransport,
+  extractArray,
+  parseTimestamp,
+  YunxiaoApiError,
+  type YunxiaoClientOptions
+} from './yunxiao-client'
+
+const enc = encodeURIComponent
+const MAX_JOB_LOG_CHARS = 48000
+
+function normalizePipeline(raw: unknown): FlowPipeline | null {
+  const obj = asRecord(raw)
+  if (!obj) return null
+  const id = asString(obj.pipelineId) ?? asString(obj.id)
+  if (!id) return null
+  const name = asString(obj.pipelineName) ?? asString(obj.name) ?? `流水线 ${id}`
+  return {
+    id,
+    name,
+    createTime: parseTimestamp(obj.createTime)
+  }
+}
+
+function normalizeRunSummary(raw: unknown, fallbackPipelineId: string): FlowPipelineRunSummary | null {
+  const obj = asRecord(raw)
+  if (!obj) return null
+  const runId = asString(obj.pipelineRunId) ?? asString(obj.id)
+  if (!runId) return null
+  const pipelineId = asString(obj.pipelineId) ?? fallbackPipelineId
+  const rawMode = obj.triggerMode
+  const triggerMode = typeof rawMode === 'number' && Number.isFinite(rawMode) ? rawMode : null
+  return {
+    runId,
+    pipelineId,
+    status: asString(obj.status) ?? 'UNKNOWN',
+    triggerMode,
+    creator: asString(obj.creator) ?? asString(obj.creatorAccountId),
+    startTime: parseTimestamp(obj.startTime ?? obj.createTime),
+    endTime: parseTimestamp(obj.endTime ?? obj.updateTime)
+  }
+}
+
+function normalizeJob(raw: unknown, fallbackIdx: number): FlowPipelineJob | null {
+  const obj = asRecord(raw)
+  if (!obj) return null
+  const id = asString(obj.id) ?? asString(obj.jobId) ?? `job-${fallbackIdx}`
+  const name = asString(obj.name) ?? `任务 ${fallbackIdx}`
+  return {
+    id,
+    name,
+    status: asString(obj.status) ?? 'UNKNOWN',
+    startTime: parseTimestamp(obj.startTime),
+    endTime: parseTimestamp(obj.endTime)
+  }
+}
+
+function normalizeStages(raw: unknown): FlowPipelineStage[] {
+  if (!Array.isArray(raw)) return []
+  const stages: FlowPipelineStage[] = []
+  raw.forEach((entry, idx) => {
+    const obj = asRecord(entry)
+    if (!obj) return
+    const info = asRecord(obj.stageInfo) ?? obj
+    const index = asString(obj.index) ?? asString(info.id) ?? String(idx + 1)
+    const name = asString(info.name) ?? asString(obj.name) ?? `阶段 ${idx + 1}`
+    const status = asString(info.status) ?? asString(obj.status) ?? 'UNKNOWN'
+    const rawJobs = Array.isArray(info.jobs) ? info.jobs : []
+    const jobs = rawJobs
+      .map((j, jIdx) => normalizeJob(j, jIdx + 1))
+      .filter((j): j is FlowPipelineJob => j !== null)
+    stages.push({ index, name, status, jobs })
+  })
+  return stages
+}
+
+function mapFlowForbidden(err: unknown, actionHint: string): never {
+  if (err instanceof YunxiaoApiError && err.code === 'forbidden') {
+    throw new YunxiaoApiError(
+      'forbidden',
+      `无权限${actionHint}，请确认个人访问令牌已授予「流水线（Flow）」对应权限`,
+      { status: 403, retryable: false }
+    )
+  }
+  throw err
+}
+
+export function createFlowClient(options: YunxiaoClientOptions = {}) {
+  const { requestJson } = createYunxiaoTransport(options)
+
+  return {
+    async listPipelines(
+      orgId: string,
+      token: string,
+      params: { search?: string; page?: number; perPage?: number; signal?: AbortSignal } = {}
+    ): Promise<{ items: FlowPipeline[]; pagination: PaginationMeta }> {
+      const page = Math.max(1, Math.round(params.page || 1))
+      const perPage = Math.min(30, Math.max(1, Math.round(params.perPage || 20)))
+      const qs = buildQueryString({
+        page,
+        perPage,
+        pipelineName: params.search?.trim() || undefined
+      })
+
+      try {
+        const { body, headers } = await requestJson(
+          `/oapi/v1/flow/organizations/${enc(orgId)}/pipelines${qs}`,
+          { method: 'GET', token, signal: params.signal }
+        )
+        const rawList = extractArray(body)
+        const items = rawList
+          .map(normalizePipeline)
+          .filter((p): p is FlowPipeline => p !== null)
+        const pagination = computePaginationMeta({
+          requestedPage: page,
+          requestedPerPage: perPage,
+          itemCount: rawList.length,
+          headers
+        })
+        return { items, pagination }
+      } catch (err) {
+        mapFlowForbidden(err, '查看流水线列表（需要流水线只读权限）')
+      }
+    },
+
+    async getPipelineRepoUrls(
+      orgId: string,
+      token: string,
+      pipelineId: string,
+      signal?: AbortSignal
+    ): Promise<string[]> {
+      try {
+        const { body } = await requestJson(
+          `/oapi/v1/flow/organizations/${enc(orgId)}/pipelines/${enc(pipelineId)}`,
+          { method: 'GET', token, signal }
+        )
+        const obj = asRecord(body)
+        const cfg = obj ? asRecord(obj.pipelineConfig) : null
+        const sources = cfg && Array.isArray(cfg.sources) ? cfg.sources : []
+        const urls: string[] = []
+        for (const s of sources) {
+          const sObj = asRecord(s)
+          const data = sObj ? asRecord(sObj.data) : null
+          const repo = data ? asString(data.repo) : null
+          if (repo && !urls.includes(repo)) urls.push(repo)
+        }
+        return urls
+      } catch {
+        return []
+      }
+    },
+
+    async listPipelineRuns(
+      orgId: string,
+      token: string,
+      pipelineId: string,
+      params: { status: FlowStatusFilter; page: number; perPage?: number; signal?: AbortSignal }
+    ): Promise<{ items: FlowPipelineRunSummary[]; pagination: PaginationMeta }> {
+      const page = Math.max(1, Math.round(params.page || 1))
+      const perPage = Math.min(30, Math.max(1, Math.round(params.perPage || 15)))
+      const qs = buildQueryString({
+        page,
+        perPage,
+        status: params.status !== 'all' ? params.status : undefined
+      })
+
+      try {
+        const { body, headers } = await requestJson(
+          `/oapi/v1/flow/organizations/${enc(orgId)}/pipelines/${enc(pipelineId)}/runs${qs}`,
+          { method: 'GET', token, signal: params.signal }
+        )
+        const rawList = extractArray(body)
+        const items = rawList
+          .map((entry) => normalizeRunSummary(entry, pipelineId))
+          .filter((r): r is FlowPipelineRunSummary => r !== null)
+        const pagination = computePaginationMeta({
+          requestedPage: page,
+          requestedPerPage: perPage,
+          itemCount: rawList.length,
+          headers
+        })
+        return { items, pagination }
+      } catch (err) {
+        mapFlowForbidden(err, '查看流水线运行记录（需要流水线只读权限）')
+      }
+    },
+
+    async getPipelineRunDetail(
+      orgId: string,
+      token: string,
+      pipelineId: string,
+      runId: string,
+      signal?: AbortSignal
+    ): Promise<FlowPipelineRunDetail> {
+      try {
+        const { body } = await requestJson(
+          `/oapi/v1/flow/organizations/${enc(orgId)}/pipelines/${enc(pipelineId)}/runs/${enc(runId)}`,
+          { method: 'GET', token, signal }
+        )
+        const obj = asRecord(body)
+        const summary = normalizeRunSummary(obj, pipelineId)
+        if (!summary) {
+          throw new YunxiaoApiError('api_error', '云效返回的流水线运行详情格式异常', {
+            retryable: false
+          })
+        }
+        return {
+          ...summary,
+          pipelineName: asString(obj?.pipelineName) ?? asString(obj?.name),
+          stages: normalizeStages(obj?.stages)
+        }
+      } catch (err) {
+        mapFlowForbidden(err, '查看流水线运行详情')
+      }
+    },
+
+    async getPipelineJobLog(
+      orgId: string,
+      token: string,
+      pipelineId: string,
+      runId: string,
+      jobId: string,
+      signal?: AbortSignal
+    ): Promise<FlowJobLog> {
+      try {
+        const { body } = await requestJson(
+          `/oapi/v1/flow/organizations/${enc(orgId)}/pipelines/${enc(pipelineId)}/runs/${enc(runId)}/job/${enc(jobId)}/log`,
+          { method: 'GET', token, signal }
+        )
+        const obj = asRecord(body)
+        const rawContent =
+          (obj ? asString(obj.content) : typeof body === 'string' ? body : '') ?? ''
+        const more = obj?.more === true
+
+        if (rawContent.length > MAX_JOB_LOG_CHARS) {
+          const prefix = '...（前面日志过长已省略，以下为末尾日志）\n'
+          const tail = rawContent.slice(-(MAX_JOB_LOG_CHARS - prefix.length))
+          return { content: `${prefix}${tail}`, truncated: true, more }
+        }
+        return { content: rawContent, truncated: false, more }
+      } catch (err) {
+        mapFlowForbidden(err, '查看流水线任务日志')
+      }
+    },
+
+    async triggerPipelineRun(
+      orgId: string,
+      token: string,
+      pipelineId: string,
+      params: { branch?: string; comment?: string; signal?: AbortSignal } = {}
+    ): Promise<{ runId: string }> {
+      const paramsObj: Record<string, unknown> = {}
+      const branch = params.branch?.trim()
+      if (branch) {
+        const repoUrls = await this.getPipelineRepoUrls(orgId, token, pipelineId, params.signal)
+        if (repoUrls.length > 0) {
+          const runningBranchs: Record<string, string> = {}
+          for (const url of repoUrls) runningBranchs[url] = branch
+          paramsObj.runningBranchs = runningBranchs
+        } else {
+          paramsObj.branchModeBranchs = [branch]
+        }
+      }
+      if (params.comment?.trim()) {
+        paramsObj.comment = params.comment.trim()
+      }
+
+      const bodyPayload =
+        Object.keys(paramsObj).length > 0 ? { params: JSON.stringify(paramsObj) } : {}
+
+      try {
+        const { body } = await requestJson(
+          `/oapi/v1/flow/organizations/${enc(orgId)}/pipelines/${enc(pipelineId)}/runs`,
+          { method: 'POST', token, body: bodyPayload, signal: params.signal }
+        )
+        const obj = asRecord(body)
+        const runId =
+          asString(body) ?? asString(obj?.pipelineRunId) ?? asString(obj?.id) ?? asString(obj?.result)
+        if (!runId) {
+          throw new YunxiaoApiError('api_error', '已触发流水线，但未返回运行 ID', {
+            retryable: false
+          })
+        }
+        return { runId }
+      } catch (err) {
+        mapFlowForbidden(err, '触发流水线运行（需要流水线读写/运行权限）')
+      }
+    },
+
+    async retryPipelineJob(
+      orgId: string,
+      token: string,
+      pipelineId: string,
+      runId: string,
+      jobId: string,
+      signal?: AbortSignal
+    ): Promise<{ ok: true }> {
+      try {
+        await requestJson(
+          `/oapi/v1/flow/organizations/${enc(orgId)}/pipelines/${enc(pipelineId)}/pipelineRuns/${enc(runId)}/jobs/${enc(jobId)}/retry`,
+          { method: 'PUT', token, signal }
+        )
+        return { ok: true }
+      } catch (err) {
+        mapFlowForbidden(err, '重试流水线任务（需要流水线读写/运行权限）')
+      }
+    },
+
+    async stopPipelineJob(
+      orgId: string,
+      token: string,
+      pipelineId: string,
+      runId: string,
+      jobId: string,
+      signal?: AbortSignal
+    ): Promise<{ ok: true }> {
+      try {
+        await requestJson(
+          `/oapi/v1/flow/organizations/${enc(orgId)}/pipelines/${enc(pipelineId)}/pipelineRuns/${enc(runId)}/jobs/${enc(jobId)}/stop`,
+          { method: 'PUT', token, signal }
+        )
+        return { ok: true }
+      } catch (err) {
+        mapFlowForbidden(err, '终止流水线任务（需要流水线读写/运行权限）')
+      }
+    }
+  }
+}

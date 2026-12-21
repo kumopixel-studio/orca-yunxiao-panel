@@ -1,0 +1,54 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "yunxiao-panel",
+  "name": "云效",
+  "version": "0.3.2",
+  "description": "在右侧栏集成阿里云云效（中心站）：Projex 工作项与迭代、Codeup 代码库与合并请求（PR/MR）、Flow 流水线与日志，深度联动 Orca 工作区与 Agent。",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "yunxiao",
+        "title": "云效",
+        "icon": "layers",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "settings": [
+      {
+        "key": "organizationId",
+        "title": "组织 ID",
+        "description": "云效中心站的组织 ID（organizationId）。",
+        "type": "string",
+        "default": "",
+        "placeholder": "例如 60d54f3d..."
+      },
+      {
+        "key": "pageSize",
+        "title": "每页条数",
+        "description": "工作项列表每页显示的数量（5–100）。",
+        "type": "integer",
+        "default": 20,
+        "minimum": 5,
+        "maximum": 100
+      }
+    ]
+  },
+  "capabilities": [
+    { "kind": "secrets:own" },
+    { "kind": "storage:own" },
+    { "kind": "settings:own" },
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "workspace:create" },
+    { "kind": "agent:launch" }
+  ]
+}

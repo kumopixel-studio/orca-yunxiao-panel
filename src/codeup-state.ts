@@ -1,0 +1,537 @@
+// Codeup (Repositories & Change Requests / PR) state atoms and async actions.
+
+import { atom, plugin, read, set, type Tone } from 'orca'
+import {
+  EMPTY_PAGINATION,
+  getPrefs,
+  handleUnauthorized,
+  loadOrgMembers,
+  openWorkspaceComposerForTarget,
+  pageSizeAtom,
+  patchPrefs,
+  showFeedback
+} from './panel-state'
+import type {
+  CodeupBranch,
+  CodeupChangeRequest,
+  CodeupChangeRequestDetail,
+  CodeupMergeType,
+  CodeupRepo,
+  CodeupRoleFilter,
+  CodeupStateFilter,
+  PaginationMeta,
+  YunxiaoError
+} from './protocol'
+import { buildChangeRequestReviewPrompt } from './task-actions'
+
+export const codeupLoadedAtom = atom<boolean>(false)
+export const codeupReposAtom = atom<CodeupRepo[]>([])
+export const codeupReposLoadingAtom = atom<boolean>(false)
+export const codeupReposErrorAtom = atom<YunxiaoError | null>(null)
+export const codeupMatchedRepoIdAtom = atom<string | null>(null)
+export const codeupFocusedBranchAtom = atom<string | null>(null)
+export const codeupRepoFilterAtom = atom<string>('')
+
+export const codeupPrsAtom = atom<CodeupChangeRequest[]>([])
+export const codeupPaginationAtom = atom<PaginationMeta>(EMPTY_PAGINATION)
+export const codeupPageAtom = atom<number>(1)
+export const codeupListLoadingAtom = atom<boolean>(false)
+export const codeupListErrorAtom = atom<YunxiaoError | null>(null)
+export const codeupSearchDraftAtom = atom<string>('')
+export const codeupSearchActiveAtom = atom<string>('')
+
+// Detail state.
+export const activeCrKeyAtom = atom<{ repoId: string; localId: string } | null>(null)
+export const crDetailAtom = atom<CodeupChangeRequestDetail | null>(null)
+export const crDetailLoadingAtom = atom<boolean>(false)
+export const crDetailErrorAtom = atom<YunxiaoError | null>(null)
+
+export const crCommentDraftAtom = atom<string>('')
+export const crCommentSubmittingAtom = atom<boolean>(false)
+export const crCommentErrorAtom = atom<string | null>(null)
+
+export const crReviewCommentAtom = atom<string>('')
+export const crReviewSubmittingAtom = atom<boolean>(false)
+export const crReviewErrorAtom = atom<string | null>(null)
+
+export const crMergeTypeAtom = atom<CodeupMergeType>('no-fast-forward')
+export const crMergeMessageAtom = atom<string>('')
+export const crRemoveSourceBranchAtom = atom<boolean>(false)
+export const crMergeConfirmAtom = atom<boolean>(false)
+export const crMergeSubmittingAtom = atom<boolean>(false)
+export const crMergeErrorAtom = atom<string | null>(null)
+
+// Create PR state.
+export const createCrOpenAtom = atom<boolean>(false)
+export const createCrRepoIdAtom = atom<string>('')
+export const createCrBranchesAtom = atom<CodeupBranch[]>([])
+export const createCrBranchesLoadingAtom = atom<boolean>(false)
+export const createCrSourceBranchAtom = atom<string>('')
+export const createCrTargetBranchAtom = atom<string>('')
+export const createCrTitleAtom = atom<string>('')
+export const createCrDescAtom = atom<string>('')
+export const createCrReviewerIdAtom = atom<string>('')
+export const createCrSubmittingAtom = atom<boolean>(false)
+export const createCrErrorAtom = atom<string | null>(null)
+
+let codeupRunId = 0
+let prListReqSeq = 0
+let prDetailReqSeq = 0
+let branchesReqSeq = 0
+
+export function resetCodeupLifecycle(): void {
+  codeupRunId += 1
+  prListReqSeq = 0
+  prDetailReqSeq = 0
+  branchesReqSeq = 0
+}
+
+export function clearCodeupState(): void {
+  codeupRunId += 1
+  set(codeupLoadedAtom, false)
+  set(codeupReposAtom, [])
+  set(codeupReposErrorAtom, null)
+  set(codeupMatchedRepoIdAtom, null)
+  set(codeupFocusedBranchAtom, null)
+  set(codeupPrsAtom, [])
+  set(codeupPaginationAtom, EMPTY_PAGINATION)
+  set(codeupListErrorAtom, null)
+  set(activeCrKeyAtom, null)
+  set(crDetailAtom, null)
+  set(crDetailErrorAtom, null)
+  set(createCrOpenAtom, false)
+  set(createCrErrorAtom, null)
+}
+
+export function getCrStatusMeta(status: string): { label: string; tone: Tone } {
+  const s = status.toUpperCase()
+  if (s === 'MERGED') return { label: '已合并', tone: 'success' }
+  if (s === 'CLOSED') return { label: '已关闭', tone: 'neutral' }
+  if (s === 'TO_BE_MERGED') return { label: '待合并', tone: 'accent' }
+  if (s === 'UNDER_REVIEW') return { label: '评审中', tone: 'warning' }
+  if (s === 'UNDER_DEV') return { label: '开发中', tone: 'accent' }
+  return { label: status || '未知', tone: 'neutral' }
+}
+
+export function isCrOpen(status: string): boolean {
+  const s = status.toUpperCase()
+  return s !== 'MERGED' && s !== 'CLOSED'
+}
+
+export async function loadCodeupRepos(): Promise<void> {
+  const runId = codeupRunId
+  set(codeupReposLoadingAtom, true)
+  set(codeupReposErrorAtom, null)
+  try {
+    const res = await plugin.request('codeup.listRepos', {})
+    if (runId !== codeupRunId) return
+    set(codeupReposLoadingAtom, false)
+    if (!res.ok) {
+      set(codeupReposErrorAtom, res.error)
+      handleUnauthorized(res.error)
+      return
+    }
+    set(codeupReposAtom, res.data.repos)
+    set(codeupMatchedRepoIdAtom, res.data.matchedRepoId)
+    set(codeupFocusedBranchAtom, res.data.focusedBranch)
+    set(codeupLoadedAtom, true)
+
+    const cur = getPrefs()
+    const savedExists = cur.codeupRepoId
+      ? res.data.repos.some((r) => r.id === cur.codeupRepoId)
+      : false
+    if (!savedExists && res.data.matchedRepoId) {
+      patchPrefs({ codeupRepoId: res.data.matchedRepoId })
+    } else if (cur.codeupRepoId && !savedExists) {
+      patchPrefs({ codeupRepoId: null })
+    }
+  } catch (err) {
+    if (runId !== codeupRunId) return
+    set(codeupReposLoadingAtom, false)
+    set(codeupReposErrorAtom, {
+      code: 'network_error',
+      message: err instanceof Error ? err.message : '加载 Codeup 代码库失败。',
+      retryable: true
+    })
+  }
+}
+
+export async function loadChangeRequests(targetPage?: number): Promise<void> {
+  const runId = codeupRunId
+  const cur = getPrefs()
+  const page = Math.max(1, targetPage ?? read(codeupPageAtom))
+  set(codeupPageAtom, page)
+  set(codeupListLoadingAtom, true)
+  set(codeupListErrorAtom, null)
+
+  const seq = ++prListReqSeq
+  try {
+    const res = await plugin.request('codeup.listChangeRequests', {
+      repoId: cur.codeupRepoId,
+      state: cur.codeupState,
+      role: cur.codeupRole,
+      search: read(codeupSearchActiveAtom),
+      page,
+      perPage: read(pageSizeAtom)
+    })
+    if (runId !== codeupRunId || seq !== prListReqSeq) return
+    set(codeupListLoadingAtom, false)
+    if (!res.ok) {
+      set(codeupListErrorAtom, res.error)
+      handleUnauthorized(res.error)
+      return
+    }
+    set(codeupPrsAtom, res.data.items)
+    set(codeupPaginationAtom, res.data.pagination)
+    set(codeupPageAtom, res.data.pagination.page)
+  } catch (err) {
+    if (runId !== codeupRunId || seq !== prListReqSeq) return
+    set(codeupListLoadingAtom, false)
+    set(codeupListErrorAtom, {
+      code: 'network_error',
+      message: err instanceof Error ? err.message : '加载合并请求列表失败。',
+      retryable: true
+    })
+  }
+}
+
+export async function ensureCodeupLoaded(): Promise<void> {
+  if (!read(codeupLoadedAtom)) {
+    await loadCodeupRepos()
+  }
+  await loadChangeRequests(1)
+}
+
+export function refreshCodeup(): void {
+  void loadCodeupRepos().then(() => loadChangeRequests(read(codeupPageAtom)))
+}
+
+export function selectCodeupRepo(repoId: string): void {
+  const nextId = repoId === '__all__' ? null : repoId
+  if (getPrefs().codeupRepoId === nextId) return
+  patchPrefs({ codeupRepoId: nextId })
+  void loadChangeRequests(1)
+}
+
+export function selectCodeupState(state: CodeupStateFilter): void {
+  if (getPrefs().codeupState === state) return
+  patchPrefs({ codeupState: state })
+  void loadChangeRequests(1)
+}
+
+export function selectCodeupRole(role: CodeupRoleFilter): void {
+  if (getPrefs().codeupRole === role) return
+  patchPrefs({ codeupRole: role })
+  void loadChangeRequests(1)
+}
+
+export function applyCodeupSearch(override?: string): void {
+  const text = (override !== undefined ? override : read(codeupSearchDraftAtom)).trim()
+  set(codeupSearchDraftAtom, text)
+  set(codeupSearchActiveAtom, text)
+  void loadChangeRequests(1)
+}
+
+export function clearCodeupSearch(): void {
+  set(codeupSearchDraftAtom, '')
+  if (!read(codeupSearchActiveAtom)) return
+  set(codeupSearchActiveAtom, '')
+  void loadChangeRequests(1)
+}
+
+export function goToCodeupPage(nextPage: number): void {
+  const page = Math.max(1, Math.round(nextPage))
+  const current = read(codeupPaginationAtom)
+  if (page === read(codeupPageAtom)) return
+  if (page > current.page && !current.hasNextPage) return
+  void loadChangeRequests(page)
+}
+
+export async function openChangeRequestDetail(repoId: string, localId: string): Promise<void> {
+  if (!repoId || !localId) return
+  const runId = codeupRunId
+  const prev = read(activeCrKeyAtom)
+  if (!prev || prev.repoId !== repoId || prev.localId !== localId) {
+    set(crCommentDraftAtom, '')
+    set(crReviewCommentAtom, '')
+    set(crMergeMessageAtom, '')
+    set(crMergeConfirmAtom, false)
+  }
+  set(crCommentErrorAtom, null)
+  set(crReviewErrorAtom, null)
+  set(crMergeErrorAtom, null)
+  set(activeCrKeyAtom, { repoId, localId })
+  set(crDetailLoadingAtom, true)
+  set(crDetailErrorAtom, null)
+  set(crDetailAtom, null)
+
+  const seq = ++prDetailReqSeq
+  try {
+    const res = await plugin.request('codeup.getChangeRequestDetail', { repoId, localId })
+    if (runId !== codeupRunId || seq !== prDetailReqSeq) return
+    set(crDetailLoadingAtom, false)
+    if (!res.ok) {
+      set(crDetailErrorAtom, res.error)
+      handleUnauthorized(res.error)
+      return
+    }
+    set(crDetailAtom, res.data)
+  } catch (err) {
+    if (runId !== codeupRunId || seq !== prDetailReqSeq) return
+    set(crDetailLoadingAtom, false)
+    set(crDetailErrorAtom, {
+      code: 'network_error',
+      message: err instanceof Error ? err.message : '加载合并请求详情失败。',
+      retryable: true
+    })
+  }
+}
+
+export function refreshChangeRequestDetail(): void {
+  const key = read(activeCrKeyAtom)
+  if (key) void openChangeRequestDetail(key.repoId, key.localId)
+}
+
+export function closeChangeRequestDetail(): void {
+  prDetailReqSeq += 1
+  set(activeCrKeyAtom, null)
+  set(crDetailAtom, null)
+  set(crDetailErrorAtom, null)
+  set(crDetailLoadingAtom, false)
+}
+
+export async function submitCrComment(): Promise<void> {
+  const detail = read(crDetailAtom)
+  const content = read(crCommentDraftAtom).trim()
+  if (!detail || !content) return
+  if (!detail.latestPatchSetBizId) {
+    set(crCommentErrorAtom, '未获取到 PR 版本补丁 ID，暂时无法发表评论。')
+    return
+  }
+  const runId = codeupRunId
+  set(crCommentSubmittingAtom, true)
+  set(crCommentErrorAtom, null)
+  try {
+    const res = await plugin.request('codeup.createChangeRequestComment', {
+      repoId: detail.projectId,
+      localId: detail.localId,
+      content,
+      patchSetBizId: detail.latestPatchSetBizId
+    })
+    if (runId !== codeupRunId) return
+    set(crCommentSubmittingAtom, false)
+    if (!res.ok) {
+      set(crCommentErrorAtom, res.error.message)
+      handleUnauthorized(res.error)
+      return
+    }
+    set(crCommentDraftAtom, '')
+    showFeedback('success', 'PR 评论已发表')
+    void openChangeRequestDetail(detail.projectId, detail.localId)
+  } catch (err) {
+    if (runId !== codeupRunId) return
+    set(crCommentSubmittingAtom, false)
+    set(crCommentErrorAtom, err instanceof Error ? err.message : '发表 PR 评论失败。')
+  }
+}
+
+export async function submitCrReview(opinion: 'PASS' | 'NOT_PASS'): Promise<void> {
+  const detail = read(crDetailAtom)
+  if (!detail) return
+  const runId = codeupRunId
+  set(crReviewSubmittingAtom, true)
+  set(crReviewErrorAtom, null)
+  try {
+    const reviewComment = read(crReviewCommentAtom).trim()
+    const res = await plugin.request('codeup.reviewChangeRequest', {
+      repoId: detail.projectId,
+      localId: detail.localId,
+      opinion,
+      ...(reviewComment ? { comment: reviewComment } : {})
+    })
+    if (runId !== codeupRunId) return
+    set(crReviewSubmittingAtom, false)
+    if (!res.ok) {
+      set(crReviewErrorAtom, res.error.message)
+      handleUnauthorized(res.error)
+      return
+    }
+    set(crReviewCommentAtom, '')
+    showFeedback('success', opinion === 'PASS' ? '已提交评审：通过' : '已提交评审：不通过')
+    void openChangeRequestDetail(detail.projectId, detail.localId)
+    void loadChangeRequests(read(codeupPageAtom))
+  } catch (err) {
+    if (runId !== codeupRunId) return
+    set(crReviewSubmittingAtom, false)
+    set(crReviewErrorAtom, err instanceof Error ? err.message : '提交评审失败。')
+  }
+}
+
+export async function submitCrMerge(): Promise<void> {
+  const detail = read(crDetailAtom)
+  if (!detail || !read(crMergeConfirmAtom)) return
+  const runId = codeupRunId
+  set(crMergeSubmittingAtom, true)
+  set(crMergeErrorAtom, null)
+  try {
+    const mergeMessage = read(crMergeMessageAtom).trim()
+    const res = await plugin.request('codeup.mergeChangeRequest', {
+      repoId: detail.projectId,
+      localId: detail.localId,
+      mergeType: read(crMergeTypeAtom),
+      ...(mergeMessage ? { mergeMessage } : {}),
+      removeSourceBranch: read(crRemoveSourceBranchAtom)
+    })
+    if (runId !== codeupRunId) return
+    set(crMergeSubmittingAtom, false)
+    if (!res.ok) {
+      set(crMergeErrorAtom, res.error.message)
+      handleUnauthorized(res.error)
+      return
+    }
+    set(crMergeConfirmAtom, false)
+    set(crMergeMessageAtom, '')
+    showFeedback('success', `已合并 PR #${detail.localId}`)
+    void openChangeRequestDetail(detail.projectId, detail.localId)
+    void loadChangeRequests(read(codeupPageAtom))
+  } catch (err) {
+    if (runId !== codeupRunId) return
+    set(crMergeSubmittingAtom, false)
+    set(crMergeErrorAtom, err instanceof Error ? err.message : '合并 PR 失败。')
+  }
+}
+
+export function launchAgentReviewForCr(detail: CodeupChangeRequestDetail): void {
+  openWorkspaceComposerForTarget({
+    kind: 'pr',
+    id: `pr:${detail.projectId}:${detail.localId}`,
+    badge: `PR #${detail.localId}`,
+    title: detail.title,
+    suggestedBranch: detail.sourceBranch || `pr-${detail.localId}`,
+    initialPrompt: buildChangeRequestReviewPrompt(detail),
+    initialMode: 'launch'
+  })
+}
+
+export function launchWorkspaceForCr(mr: CodeupChangeRequest): void {
+  const prompt = `# 处理云效 PR #${mr.localId} ${mr.title}\n\n- 分支：\`${mr.sourceBranch}\` → \`${mr.targetBranch}\`\n\n${mr.description ? `${mr.description}\n\n` : ''}请切到分支 \`${mr.sourceBranch}\` 查看代码与评审意见并进行处理。`
+  openWorkspaceComposerForTarget({
+    kind: 'pr',
+    id: `pr:${mr.projectId}:${mr.localId}`,
+    badge: `PR #${mr.localId}`,
+    title: mr.title,
+    suggestedBranch: mr.sourceBranch || `pr-${mr.localId}`,
+    initialPrompt: prompt,
+    initialMode: 'create'
+  })
+}
+
+async function loadBranchesForCreate(repoId: string): Promise<void> {
+  if (!repoId) {
+    set(createCrBranchesAtom, [])
+    return
+  }
+  const runId = codeupRunId
+  const seq = ++branchesReqSeq
+  set(createCrBranchesLoadingAtom, true)
+  set(createCrErrorAtom, null)
+  try {
+    const res = await plugin.request('codeup.listBranches', { repoId })
+    if (runId !== codeupRunId || seq !== branchesReqSeq) return
+    set(createCrBranchesLoadingAtom, false)
+    if (!res.ok) {
+      set(createCrBranchesAtom, [])
+      set(createCrErrorAtom, res.error.message)
+      handleUnauthorized(res.error)
+      return
+    }
+    const branches = res.data.branches
+    set(createCrBranchesAtom, branches)
+    const defaultTarget = branches.find((b) => b.defaultBranch)?.name ?? branches[0]?.name ?? ''
+    const focusedBranch = read(codeupFocusedBranchAtom)
+    const defaultSource =
+      focusedBranch && branches.some((b) => b.name === focusedBranch) && focusedBranch !== defaultTarget
+        ? focusedBranch
+        : (branches.find((b) => b.name !== defaultTarget)?.name ?? focusedBranch ?? '')
+
+    set(createCrTargetBranchAtom, defaultTarget)
+    set(createCrSourceBranchAtom, defaultSource)
+  } catch (err) {
+    if (runId !== codeupRunId || seq !== branchesReqSeq) return
+    set(createCrBranchesLoadingAtom, false)
+    set(createCrErrorAtom, err instanceof Error ? err.message : '加载分支失败。')
+  }
+}
+
+export function openCreateChangeRequest(): void {
+  const repos = read(codeupReposAtom)
+  const curRepo = getPrefs().codeupRepoId ?? read(codeupMatchedRepoIdAtom) ?? repos[0]?.id ?? ''
+  set(createCrRepoIdAtom, curRepo)
+  set(createCrErrorAtom, null)
+  set(createCrSubmittingAtom, false)
+  set(createCrOpenAtom, true)
+  if (curRepo) void loadBranchesForCreate(curRepo)
+  void loadOrgMembers()
+}
+
+export function closeCreateChangeRequest(): void {
+  set(createCrOpenAtom, false)
+  set(createCrErrorAtom, null)
+  set(createCrSubmittingAtom, false)
+}
+
+export function setCreateCrRepo(repoId: string): void {
+  if (!repoId || repoId === '__empty__') return
+  set(createCrRepoIdAtom, repoId)
+  void loadBranchesForCreate(repoId)
+}
+
+export async function submitCreateChangeRequest(): Promise<void> {
+  const repoId = read(createCrRepoIdAtom)
+  const title = read(createCrTitleAtom).trim()
+  const sourceBranch = read(createCrSourceBranchAtom).trim()
+  const targetBranch = read(createCrTargetBranchAtom).trim()
+  const description = read(createCrDescAtom)
+  const reviewerId = read(createCrReviewerIdAtom)
+
+  if (!repoId || !title || !sourceBranch || !targetBranch) {
+    set(createCrErrorAtom, '请选择代码库、源分支与目标分支，并填写标题。')
+    return
+  }
+  if (sourceBranch === targetBranch) {
+    set(createCrErrorAtom, '源分支与目标分支不能相同。')
+    return
+  }
+
+  const runId = codeupRunId
+  set(createCrSubmittingAtom, true)
+  set(createCrErrorAtom, null)
+  try {
+    const res = await plugin.request('codeup.createChangeRequest', {
+      repoId,
+      title,
+      sourceBranch,
+      targetBranch,
+      description,
+      ...(reviewerId && reviewerId !== '__none__' ? { reviewerUserIds: [reviewerId] } : {})
+    })
+    if (runId !== codeupRunId) return
+    set(createCrSubmittingAtom, false)
+    if (!res.ok) {
+      set(createCrErrorAtom, res.error.message)
+      handleUnauthorized(res.error)
+      return
+    }
+    set(createCrTitleAtom, '')
+    set(createCrDescAtom, '')
+    set(createCrReviewerIdAtom, '')
+    set(createCrOpenAtom, false)
+    showFeedback('success', `已创建 PR #${res.data.localId}`)
+    void loadChangeRequests(1)
+    void openChangeRequestDetail(res.data.projectId || repoId, res.data.localId)
+  } catch (err) {
+    if (runId !== codeupRunId) return
+    set(createCrSubmittingAtom, false)
+    set(createCrErrorAtom, err instanceof Error ? err.message : '创建合并请求失败。')
+  }
+}

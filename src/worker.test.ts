@@ -1,0 +1,521 @@
+import { assert, describe, mockHost, mountWorker, test } from 'orca/testing'
+import {
+  createActivate,
+  SECRET_TOKEN_KEY,
+  STORAGE_USER_KEY,
+  STORAGE_WORKSPACE_LINKS_KEY
+} from './worker'
+
+const TOKEN = 'pt-workerSecretToken_9876543210'
+
+function jsonResponse(body: unknown, init?: { status?: number; headers?: Record<string, string> }): Response {
+  return new Response(JSON.stringify(body), {
+    status: init?.status ?? 200,
+    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) }
+  })
+}
+
+describe('worker', () => {
+  test('refuses to save token when secrets.protection is unavailable', async () => {
+    let fetchCalled = false
+    const host = mockHost({
+      results: {
+        'secrets.protection': { status: 'unavailable' }
+      }
+    })
+    const worker = await mountWorker(
+      {
+        default: createActivate({
+          fetchFn: async () => {
+            fetchCalled = true
+            return jsonResponse({})
+          }
+        })
+      },
+      { host }
+    )
+
+    const res = await worker.request('yunxiao.connect', { organizationId: 'org-1', token: TOKEN })
+    assert.equal(res.ok, false)
+    if (!res.ok) {
+      assert.equal(res.error.code, 'secrets_unavailable')
+    }
+    assert.equal(fetchCalled, false)
+    assert.equal(host.data().secrets[SECRET_TOKEN_KEY], undefined)
+    assert.equal(host.data().settings.organizationId, undefined)
+    assert.ok(!JSON.stringify(host.data()).includes(TOKEN))
+    assert.ok(!worker.logs.join('\n').includes(TOKEN))
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
+  })
+
+  test('connects, saves token in secrets only, and never logs token', async () => {
+    const host = mockHost({
+      results: {
+        'secrets.protection': { status: 'os-keyring' }
+      }
+    })
+    const worker = await mountWorker(
+      {
+        default: createActivate({
+          fetchFn: async (url) => {
+            if (String(url).includes('/platform/user')) {
+              return jsonResponse({ id: 'u-1', name: '张伟' })
+            }
+            return jsonResponse([{ id: 'p-1', name: '项目A', customCode: 'PA' }])
+          }
+        })
+      },
+      { host }
+    )
+
+    const res = await worker.request('yunxiao.connect', { organizationId: 'org-1', token: TOKEN })
+    assert.equal(res.ok, true)
+    assert.equal(host.data().secrets[SECRET_TOKEN_KEY], TOKEN)
+    assert.equal(host.data().settings.organizationId, 'org-1')
+    assert.deepEqual(host.data().storage[STORAGE_USER_KEY], { id: 'u-1', name: '张伟' })
+    assert.ok(!JSON.stringify(host.data().storage).includes(TOKEN))
+    assert.ok(!JSON.stringify(host.data().settings).includes(TOKEN))
+    assert.ok(!worker.logs.join('\n').includes(TOKEN))
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
+  })
+
+  test('disconnect deletes token and cached user while preserving orgId and prefs', async () => {
+    const prefs = { projectId: 'p-1', category: 'Bug' }
+    const host = mockHost({
+      settings: { organizationId: 'org-1', pageSize: 20 },
+      secrets: { [SECRET_TOKEN_KEY]: TOKEN },
+      storage: { [STORAGE_USER_KEY]: { id: 'u-1', name: '张伟' }, 'yunxiao.prefs': prefs }
+    })
+    const worker = await mountWorker({ default: createActivate() }, { host })
+
+    await worker.request('yunxiao.disconnect', {})
+    assert.equal(host.data().secrets[SECRET_TOKEN_KEY], undefined)
+    assert.equal(host.data().storage[STORAGE_USER_KEY], undefined)
+    assert.equal(host.data().settings.organizationId, 'org-1')
+    assert.deepEqual(host.data().storage['yunxiao.prefs'], prefs)
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
+  })
+
+  test('listStatuses gracefully falls back on 403 without failing', async () => {
+    const host = mockHost({
+      settings: { organizationId: 'org-1', pageSize: 20 },
+      secrets: { [SECRET_TOKEN_KEY]: TOKEN }
+    })
+    const worker = await mountWorker(
+      {
+        default: createActivate({
+          fetchFn: async () => jsonResponse({ errorMessage: 'forbidden' }, { status: 403 })
+        })
+      },
+      { host }
+    )
+
+    const res = await worker.request('yunxiao.listStatuses', { projectId: 'p-1', category: 'Req' })
+    assert.equal(res.ok, true)
+    if (res.ok) {
+      assert.deepEqual(res.data, { statuses: [], source: 'empty' })
+    }
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
+  })
+
+  test('searchWorkitems preserves orgId and prefs on 401 and sanitizes token', async () => {
+    const prefs = { projectId: 'p-1', category: 'Req' }
+    const host = mockHost({
+      settings: { organizationId: 'org-1', pageSize: 20 },
+      secrets: { [SECRET_TOKEN_KEY]: TOKEN },
+      storage: { [STORAGE_USER_KEY]: { id: 'u-1', name: '张伟' }, 'yunxiao.prefs': prefs }
+    })
+    const worker = await mountWorker(
+      {
+        default: createActivate({
+          fetchFn: async () =>
+            jsonResponse({ errorMessage: `expired ${TOKEN}` }, { status: 401 })
+        })
+      },
+      { host }
+    )
+
+    const res = await worker.request('yunxiao.searchWorkitems', {
+      projectId: 'p-1',
+      category: 'Req',
+      preset: 'assignedToMe',
+      statusIds: [],
+      search: '',
+      orderBy: 'gmtCreate',
+      sort: 'desc',
+      page: 1
+    })
+    assert.equal(res.ok, false)
+    if (!res.ok) {
+      assert.equal(res.error.code, 'unauthorized')
+      assert.ok(!res.error.message.includes(TOKEN))
+    }
+    assert.equal(host.data().settings.organizationId, 'org-1')
+    assert.deepEqual(host.data().storage['yunxiao.prefs'], prefs)
+    assert.ok(!worker.logs.join('\n').includes(TOKEN))
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
+  })
+
+  test('copyText delegates to clipboard writer', async () => {
+    let copied = ''
+    const worker = await mountWorker(
+      {
+        default: createActivate({
+          copyToClipboard: async (text) => {
+            copied = text
+          }
+        })
+      },
+      { host: mockHost() }
+    )
+
+    const res = await worker.request('yunxiao.copyText', { text: 'CORE-101' })
+    assert.deepEqual(res, { ok: true })
+    assert.equal(copied, 'CORE-101')
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
+  })
+
+  test('manages Orca workspace state, creation, agent launch, and links', async () => {
+    const createCalls: unknown[] = []
+    const launchCalls: unknown[] = []
+    const openCalls: unknown[] = []
+    const host = mockHost({
+      storage: {
+        [STORAGE_WORKSPACE_LINKS_KEY]: {
+          'wi-stale': [
+            { workspaceId: 'ws-gone', name: 'old', branch: null, projectName: null, linkedAt: 1 }
+          ]
+        }
+      },
+      results: {
+        'project.list': {
+          projects: [
+            { id: 'op-1', name: 'orca-repo', kind: 'git', hostId: 'local', path: '/repo' },
+            { id: 'op-hidden', name: 'hidden', kind: 'git', hostId: 'local', path: '/h', hidden: true }
+          ],
+          truncated: false
+        },
+        'workspace.list': {
+          workspaces: [
+            {
+              id: 'ws-1',
+              kind: 'worktree',
+              name: 'main-ws',
+              project: 'orca-repo',
+              projectId: 'op-1',
+              path: '/ws-1',
+              branch: 'main',
+              hostId: 'local'
+            }
+          ],
+          truncated: false
+        },
+        'workspace.readContext': {
+          workspaceId: 'ws-1',
+          branch: 'main',
+          displayName: 'main-ws',
+          terminals: []
+        },
+        'workspace.create': (params: unknown) => {
+          createCalls.push(params)
+          return { workspaceId: 'ws-new', terminalId: 'term-1' }
+        },
+        'agent.launch': (params: unknown) => {
+          launchCalls.push(params)
+          return { terminalId: 'term-2' }
+        },
+        'workspace.open': (params: unknown) => {
+          openCalls.push(params)
+          return { opened: true }
+        }
+      }
+    })
+
+    const worker = await mountWorker({ default: createActivate() }, { host })
+
+    const stateRes = await worker.request('orca.getWorkspaceState', {})
+    assert.equal(stateRes.ok, true)
+    if (stateRes.ok) {
+      assert.equal(stateRes.data.projects.length, 1)
+      assert.equal(stateRes.data.focusedWorkspaceId, 'ws-1')
+      assert.deepEqual(stateRes.data.links, {})
+    }
+
+    const createRes = await worker.request('orca.createWorkspaceFromWorkitem', {
+      workitemId: 'wi-1',
+      projectId: 'op-1',
+      hostId: 'local',
+      name: 'feat/CORE-101',
+      agent: 'claude',
+      prompt: 'do work',
+      open: true,
+      projectName: 'orca-repo'
+    })
+    assert.equal(createRes.ok, true)
+    assert.equal(createCalls.length, 1)
+    if (createRes.ok) {
+      assert.equal(createRes.data.workspaceId, 'ws-new')
+      assert.equal(createRes.data.links['wi-1'][0].workspaceId, 'ws-new')
+    }
+
+    const launchRes = await worker.request('orca.launchAgentInWorkspace', {
+      workitemId: 'wi-2',
+      workspaceId: 'ws-1',
+      agent: 'codex',
+      prompt: 'fix bug',
+      open: true
+    })
+    assert.equal(launchRes.ok, true)
+    assert.equal(launchCalls.length, 1)
+    assert.equal(openCalls.length, 1)
+
+    const unlinkRes = await worker.request('orca.unlinkWorkspace', {
+      workitemId: 'wi-2',
+      workspaceId: 'ws-1'
+    })
+    assert.equal(unlinkRes.ok, true)
+    if (unlinkRes.ok) {
+      assert.equal(unlinkRes.data.links['wi-2'], undefined)
+    }
+
+    const openRes = await worker.request('orca.openWorkspace', { workspaceId: 'ws-1' })
+    assert.equal(openRes.ok, true)
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
+  })
+
+  test('creates workitem with current user default assignee and creates comment', async () => {
+    let createdPayload: Record<string, unknown> | null = null
+    let commentPayload: Record<string, unknown> | null = null
+    const host = mockHost({
+      settings: { organizationId: 'org-1', pageSize: 20 },
+      secrets: { [SECRET_TOKEN_KEY]: TOKEN },
+      storage: { [STORAGE_USER_KEY]: { id: 'u-1', name: '张伟' } }
+    })
+    const worker = await mountWorker(
+      {
+        default: createActivate({
+          fetchFn: async (url, init) => {
+            if (String(url).includes('/comments')) {
+              commentPayload = JSON.parse(String(init?.body))
+              return jsonResponse({ id: 'c-new' })
+            }
+            createdPayload = JSON.parse(String(init?.body))
+            return jsonResponse({ id: 'wi-new', serialNumber: 'CORE-999', subject: '新增需求' })
+          }
+        })
+      },
+      { host }
+    )
+
+    const createRes = await worker.request('yunxiao.createWorkitem', {
+      projectId: 'p-1',
+      workitemTypeId: 't-1',
+      subject: '新增需求',
+      description: '正文'
+    })
+    assert.equal(createRes.ok, true)
+    assert.equal(createdPayload?.assignedTo, 'u-1')
+
+    const commentRes = await worker.request('yunxiao.createComment', {
+      workitemId: 'wi-new',
+      content: '跟进评论'
+    })
+    assert.equal(commentRes.ok, true)
+    assert.equal(commentPayload?.content, '跟进评论')
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
+  })
+
+  test('handles Projex sprints/members 403 fallbacks and workitem updates', async () => {
+    let putPayload: Record<string, unknown> | null = null
+    const host = mockHost({
+      settings: { organizationId: 'org-1', pageSize: 20 },
+      secrets: { [SECRET_TOKEN_KEY]: TOKEN },
+      storage: { [STORAGE_USER_KEY]: { id: 'u-1', name: '张伟' } }
+    })
+    const worker = await mountWorker(
+      {
+        default: createActivate({
+          fetchFn: async (url, init) => {
+            const u = String(url)
+            if (u.includes('/sprints') || u.includes('/members')) {
+              return jsonResponse({ errorMessage: `forbidden ${TOKEN}` }, { status: 403 })
+            }
+            if (init?.method === 'PUT') {
+              putPayload = JSON.parse(String(init.body))
+              return jsonResponse({})
+            }
+            return jsonResponse({})
+          }
+        })
+      },
+      { host }
+    )
+
+    const sprintsRes = await worker.request('yunxiao.listSprints', { projectId: 'p-1' })
+    assert.equal(sprintsRes.ok, true)
+    if (sprintsRes.ok) assert.deepEqual(sprintsRes.data.sprints, [])
+
+    const membersRes = await worker.request('yunxiao.listMembers', {})
+    assert.equal(membersRes.ok, true)
+    if (membersRes.ok) {
+      assert.deepEqual(membersRes.data.members, [{ userId: 'u-1', name: '张伟' }])
+    }
+
+    const updateRes = await worker.request('yunxiao.updateWorkitem', {
+      workitemId: 'wi-1',
+      status: 'st-done',
+      assignedTo: 'u-1'
+    })
+    assert.equal(updateRes.ok, true)
+    assert.deepEqual(putPayload, { status: 'st-done', assignedTo: 'u-1' })
+    assert.ok(!worker.logs.join('\n').includes(TOKEN))
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
+  })
+
+  test('handles Codeup repo auto-match, PR lifecycle, Flow pipelines, and non-linked agent launches', async () => {
+    const host = mockHost({
+      settings: { organizationId: 'org-1', pageSize: 20 },
+      secrets: { [SECRET_TOKEN_KEY]: TOKEN },
+      storage: { [STORAGE_USER_KEY]: { id: 'u-1', name: '张伟' } },
+      results: {
+        'workspace.readContext': {
+          workspaceId: 'ws-1',
+          branch: 'feat/codeup-flow',
+          displayName: 'orca-yunxiao-panel',
+          terminals: []
+        },
+        'workspace.list': {
+          workspaces: [
+            {
+              id: 'ws-1',
+              kind: 'worktree',
+              name: 'orca-yunxiao-panel',
+              project: 'orca-yunxiao-panel',
+              projectId: 'op-1',
+              path: 'C:/workspace/orca-yunxiao-panel',
+              branch: 'feat/codeup-flow',
+              hostId: 'local'
+            }
+          ],
+          truncated: false
+        },
+        'agent.launch': { terminalId: 'term-pr' }
+      }
+    })
+
+    const worker = await mountWorker(
+      {
+        default: createActivate({
+          readGitOriginUrl: async () => 'git@codeup.aliyun.com:org-1/dx/orca-yunxiao-panel.git',
+          fetchFn: async (url, init) => {
+            const u = String(url)
+            if (u.includes('/codeup/') && u.includes('/repositories?')) {
+              return jsonResponse([
+                {
+                  id: 'repo-1',
+                  name: 'orca-yunxiao-panel',
+                  path: 'orca-yunxiao-panel',
+                  pathWithNamespace: 'org-1/dx/orca-yunxiao-panel',
+                  nameWithNamespace: '效能 / orca-yunxiao-panel'
+                }
+              ])
+            }
+            if (u.includes('/codeup/') && u.includes('/changeRequests?')) {
+              return jsonResponse([
+                {
+                  localId: '9',
+                  projectId: 'repo-1',
+                  title: '测试 PR',
+                  sourceBranch: 'feat/codeup-flow',
+                  targetBranch: 'main',
+                  status: 'UNDER_REVIEW',
+                  author: { name: '张伟' }
+                }
+              ])
+            }
+            if (u.includes('/codeup/') && u.endsWith('/review')) {
+              return jsonResponse({})
+            }
+            if (u.includes('/flow/') && u.includes('/pipelines?')) {
+              return jsonResponse([{ id: 'pipe-1', name: 'CI 流水线' }])
+            }
+            if (u.includes('/flow/') && init?.method === 'POST' && u.endsWith('/runs')) {
+              return new Response('7001', { status: 200 })
+            }
+            if (u.includes('/flow/') && u.endsWith('/log')) {
+              return jsonResponse({ content: 'BUILD FAILED', more: false })
+            }
+            return jsonResponse({})
+          }
+        })
+      },
+      { host }
+    )
+
+    const reposRes = await worker.request('codeup.listRepos', {})
+    assert.equal(reposRes.ok, true)
+    if (reposRes.ok) {
+      assert.equal(reposRes.data.matchedRepoId, 'repo-1')
+      assert.equal(reposRes.data.focusedBranch, 'feat/codeup-flow')
+    }
+
+    const prsRes = await worker.request('codeup.listChangeRequests', {
+      repoId: 'repo-1',
+      state: 'opened',
+      role: 'all',
+      search: '',
+      page: 1
+    })
+    assert.equal(prsRes.ok, true)
+    if (prsRes.ok) assert.equal(prsRes.data.items[0].localId, '9')
+
+    const reviewRes = await worker.request('codeup.reviewChangeRequest', {
+      repoId: 'repo-1',
+      localId: '9',
+      opinion: 'PASS'
+    })
+    assert.equal(reviewRes.ok, true)
+
+    const pipesRes = await worker.request('flow.listPipelines', {})
+    assert.equal(pipesRes.ok, true)
+    if (pipesRes.ok) {
+      assert.equal(pipesRes.data.items[0].id, 'pipe-1')
+      assert.equal(pipesRes.data.focusedBranch, 'feat/codeup-flow')
+    }
+
+    const trigRes = await worker.request('flow.triggerPipelineRun', { pipelineId: 'pipe-1' })
+    assert.equal(trigRes.ok, true)
+    if (trigRes.ok) assert.equal(trigRes.data.runId, '7001')
+
+    const logRes = await worker.request('flow.getPipelineJobLog', {
+      pipelineId: 'pipe-1',
+      runId: '7001',
+      jobId: 'job-1'
+    })
+    assert.equal(logRes.ok, true)
+    if (logRes.ok) assert.equal(logRes.data.content, 'BUILD FAILED')
+
+    // Launching Agent for a PR or pipeline with recordLink: false must NOT pollute workspaceLinks.
+    const launchRes = await worker.request('orca.launchAgentInWorkspace', {
+      workitemId: 'pr:repo-1:9',
+      workspaceId: 'ws-1',
+      agent: 'claude',
+      prompt: 'Review PR #9',
+      recordLink: false
+    })
+    assert.equal(launchRes.ok, true)
+    assert.deepEqual(host.data().storage[STORAGE_WORKSPACE_LINKS_KEY], undefined)
+    assert.ok(!worker.logs.join('\n').includes(TOKEN))
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
+  })
+})

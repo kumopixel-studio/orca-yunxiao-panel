@@ -1,0 +1,1458 @@
+// Panel state (atoms), persistence, async actions, and pure display helpers.
+
+import { atom, plugin, read, set, settings, update, type PanelContext, type Tone } from 'orca'
+import {
+  ALL_COLUMNS,
+  DEFAULT_PREFS,
+  DEFAULT_VISIBLE_COLUMNS,
+  type CodeupRoleFilter,
+  type CodeupStateFilter,
+  type ColumnKey,
+  type FlowStatusFilter,
+  type LinkedWorkspace,
+  type OrcaProjectOption,
+  type OrcaWorkspaceOption,
+  type PaginationMeta,
+  type PanelModule,
+  type PanelPreferences,
+  type PresetFilter,
+  type SortDirection,
+  type SortField,
+  type ViewMode,
+  type WorkItemDetail,
+  type WorkItemSummary,
+  type WorkitemCategory,
+  type WorkitemTypeOption,
+  type YunxiaoError,
+  type YunxiaoOrgMember,
+  type YunxiaoProject,
+  type YunxiaoSprint,
+  type YunxiaoStatusOption,
+  type YunxiaoUser
+} from './protocol'
+import {
+  buildWorkitemPrompt,
+  suggestBranchName,
+  type WorkspaceComposerMode,
+  type WorkspaceComposerTarget
+} from './task-actions'
+
+const VALID_MODULES = new Set<string>(['workitems', 'pr', 'pipelines'])
+const VALID_COLUMN_KEYS = new Set<string>(ALL_COLUMNS.map((c) => c.key))
+const VALID_CATEGORIES = new Set<string>(['Req', 'Task', 'Bug'])
+const VALID_PRESETS = new Set<string>(['all', 'assignedToMe', 'createdByMe'])
+const VALID_VIEW_MODES = new Set<string>(['list', 'table', 'grouped'])
+const VALID_CODEUP_STATES = new Set<string>(['all', 'opened', 'merged', 'closed'])
+const VALID_CODEUP_ROLES = new Set<string>(['all', 'authored', 'reviewing'])
+const VALID_FLOW_STATUSES = new Set<string>(['all', 'RUNNING', 'SUCCESS', 'FAIL'])
+
+export const EMPTY_PAGINATION: PaginationMeta = {
+  page: 1,
+  perPage: 20,
+  total: null,
+  totalPages: null,
+  nextPage: null,
+  hasNextPage: false,
+  hitWindowLimit: false
+}
+
+// Persisted in plugin storage (`storage:own`) so project, tab, filters, sorting, view mode, and columns survive restart.
+export const prefsAtom = atom<PanelPreferences>('yunxiao.prefs', DEFAULT_PREFS, {
+  persist: 'storage'
+})
+
+// Connection & auth state (tokenInput is strictly in-memory and cleared right after connect).
+export const bootingAtom = atom<boolean>(true)
+export const configuredAtom = atom<boolean>(false)
+export const needsReauthAtom = atom<boolean>(false)
+export const secretsProtectionAtom = atom<'os-keyring' | 'unavailable'>('os-keyring')
+export const currentUserAtom = atom<YunxiaoUser | null>(null)
+export const pageSizeAtom = atom<number>(20)
+
+export const orgIdInputAtom = atom<string>('')
+export const tokenInputAtom = atom<string>('')
+export const connectingAtom = atom<boolean>(false)
+export const connectErrorAtom = atom<string | null>(null)
+
+// Projects & statuses.
+export const projectsAtom = atom<YunxiaoProject[]>([])
+export const projectsLoadingAtom = atom<boolean>(false)
+export const projectsErrorAtom = atom<YunxiaoError | null>(null)
+export const projectFilterAtom = atom<string>('')
+
+export const workflowStatusesAtom = atom<YunxiaoStatusOption[]>([])
+export const observedStatusesAtom = atom<YunxiaoStatusOption[]>([])
+export const sprintsAtom = atom<YunxiaoSprint[]>([])
+export const orgMembersAtom = atom<YunxiaoOrgMember[]>([])
+export const orgMembersLoadingAtom = atom<boolean>(false)
+export const workitemUpdatingAtom = atom<boolean>(false)
+export const workitemUpdateErrorAtom = atom<string | null>(null)
+
+// List state.
+export const workitemsAtom = atom<WorkItemSummary[]>([])
+export const paginationAtom = atom<PaginationMeta>(EMPTY_PAGINATION)
+export const pageAtom = atom<number>(1)
+export const listLoadingAtom = atom<boolean>(false)
+export const listErrorAtom = atom<YunxiaoError | null>(null)
+export const searchDraftAtom = atom<string>('')
+export const showColumnPickerAtom = atom<boolean>(false)
+export const selectedTableKeysAtom = atom<string[]>([])
+
+// Detail state.
+export const activeWorkitemIdAtom = atom<string | null>(null)
+export const detailAtom = atom<WorkItemDetail | null>(null)
+export const detailLoadingAtom = atom<boolean>(false)
+export const detailErrorAtom = atom<YunxiaoError | null>(null)
+
+// Feedback banner (copy, workspace, create, comment confirmations).
+export type CopyFeedback = { kind: 'success' | 'error'; text: string } | null
+export const copyFeedbackAtom = atom<CopyFeedback>(null)
+
+// Orca workspace integration state.
+export const orcaProjectsAtom = atom<OrcaProjectOption[]>([])
+export const orcaWorkspacesAtom = atom<OrcaWorkspaceOption[]>([])
+export const focusedWorkspaceIdAtom = atom<string | null>(null)
+export const workspaceLinksAtom = atom<Record<string, LinkedWorkspace[]>>({})
+export const orcaStateLoadingAtom = atom<boolean>(false)
+export const orcaStateErrorAtom = atom<YunxiaoError | null>(null)
+
+// Workspace & Agent composer state (shared by Workitems, PRs, and Pipelines).
+export type ComposerMode = WorkspaceComposerMode
+export const workspaceComposerTargetAtom = atom<WorkspaceComposerTarget | null>(null)
+export const composerModeAtom = atom<ComposerMode>('create')
+export const composerProjectIdAtom = atom<string>('')
+export const composerWorkspaceIdAtom = atom<string>('')
+export const composerBranchNameAtom = atom<string>('')
+export const composerBaseBranchAtom = atom<string>('')
+export const composerAgentAtom = atom<string>('claude')
+export const composerPromptAtom = atom<string>('')
+export const composerPromptDirtyAtom = atom<boolean>(false)
+export const composerPromptLoadingAtom = atom<boolean>(false)
+export const composerOpenAfterAtom = atom<boolean>(true)
+export const composerSkipSetupAtom = atom<boolean>(false)
+export const composerSubmittingAtom = atom<boolean>(false)
+export const composerErrorAtom = atom<string | null>(null)
+
+// Create Yunxiao workitem state (title/description/assignee drafts persist across cancel in session).
+export const createFormOpenAtom = atom<boolean>(false)
+export const createCategoryAtom = atom<WorkitemCategory>('Req')
+export const createTypesAtom = atom<WorkitemTypeOption[]>([])
+export const createTypesLoadingAtom = atom<boolean>(false)
+export const createTypeIdAtom = atom<string>('')
+export const createAssigneeIdAtom = atom<string>('')
+export const createAssigneeFilterAtom = atom<string>('')
+export const createSubjectDraftAtom = atom<string>('')
+export const createDescDraftAtom = atom<string>('')
+export const createSubmittingAtom = atom<boolean>(false)
+export const createErrorAtom = atom<string | null>(null)
+
+// Detail comment composer state.
+export const commentDraftAtom = atom<string>('')
+export const commentSubmittingAtom = atom<boolean>(false)
+export const commentErrorAtom = atom<string | null>(null)
+
+let panelRunId = 0
+let listReqSeq = 0
+let statusReqSeq = 0
+let sprintsReqSeq = 0
+let membersReqSeq = 0
+let detailReqSeq = 0
+let composerDetailReqSeq = 0
+let createTypesReqSeq = 0
+let orcaStateReqSeq = 0
+let linksMutationSeq = 0
+let copyTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearCopyTimer(): void {
+  if (copyTimer !== null) {
+    clearTimeout(copyTimer)
+    copyTimer = null
+  }
+}
+
+export function resetRuntimeLifecycle(): void {
+  panelRunId += 1
+  listReqSeq = 0
+  statusReqSeq = 0
+  sprintsReqSeq = 0
+  membersReqSeq = 0
+  detailReqSeq = 0
+  composerDetailReqSeq = 0
+  createTypesReqSeq = 0
+  orcaStateReqSeq = 0
+  linksMutationSeq = 0
+  clearCopyTimer()
+}
+
+export function disposeRuntimeLifecycle(): void {
+  panelRunId += 1
+  clearCopyTimer()
+}
+
+function isRunActive(runId: number, ctx?: PanelContext): boolean {
+  return runId === panelRunId && !ctx?.signal.aborted
+}
+
+export function normalizePrefs(raw: unknown): PanelPreferences {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...DEFAULT_PREFS, visibleColumns: [...DEFAULT_VISIBLE_COLUMNS], statusIds: [], statusNames: {} }
+  }
+  const obj = raw as Record<string, unknown>
+  const activeModule: PanelModule =
+    typeof obj.activeModule === 'string' && VALID_MODULES.has(obj.activeModule)
+      ? (obj.activeModule as PanelModule)
+      : 'workitems'
+  const projectId = typeof obj.projectId === 'string' && obj.projectId.trim() ? obj.projectId.trim() : null
+  const sprintId = typeof obj.sprintId === 'string' && obj.sprintId.trim() ? obj.sprintId.trim() : null
+  const sprintName = typeof obj.sprintName === 'string' && obj.sprintName.trim() ? obj.sprintName.trim() : null
+  const category: WorkitemCategory =
+    typeof obj.category === 'string' && VALID_CATEGORIES.has(obj.category)
+      ? (obj.category as WorkitemCategory)
+      : 'Req'
+  const preset: PresetFilter =
+    typeof obj.preset === 'string' && VALID_PRESETS.has(obj.preset)
+      ? (obj.preset as PresetFilter)
+      : 'all'
+  const statusIds = Array.isArray(obj.statusIds)
+    ? Array.from(new Set(obj.statusIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)))
+    : []
+  const statusNames: Record<string, string> = {}
+  if (obj.statusNames && typeof obj.statusNames === 'object' && !Array.isArray(obj.statusNames)) {
+    for (const [k, v] of Object.entries(obj.statusNames as Record<string, unknown>)) {
+      if (typeof v === 'string' && v.trim()) {
+        statusNames[k] = v
+      }
+    }
+  }
+  const search = typeof obj.search === 'string' ? obj.search : ''
+  const orderBy: SortField = obj.orderBy === 'name' ? 'name' : 'gmtCreate'
+  const sort: SortDirection = obj.sort === 'asc' ? 'asc' : 'desc'
+  const viewMode: ViewMode =
+    typeof obj.viewMode === 'string' && VALID_VIEW_MODES.has(obj.viewMode)
+      ? (obj.viewMode as ViewMode)
+      : 'list'
+  const rawCols = Array.isArray(obj.visibleColumns)
+    ? obj.visibleColumns.filter((c): c is ColumnKey => typeof c === 'string' && VALID_COLUMN_KEYS.has(c))
+    : []
+  const visibleColumns = rawCols.length > 0 ? Array.from(new Set(rawCols)) : [...DEFAULT_VISIBLE_COLUMNS]
+  const onlyWithWorkspace = obj.onlyWithWorkspace === true
+  const lastOrcaProjectId =
+    typeof obj.lastOrcaProjectId === 'string' && obj.lastOrcaProjectId.trim()
+      ? obj.lastOrcaProjectId.trim()
+      : null
+  const lastAgent =
+    typeof obj.lastAgent === 'string' && obj.lastAgent.trim() ? obj.lastAgent.trim() : 'claude'
+  const codeupRepoId =
+    typeof obj.codeupRepoId === 'string' && obj.codeupRepoId.trim() ? obj.codeupRepoId.trim() : null
+  const codeupState: CodeupStateFilter =
+    typeof obj.codeupState === 'string' && VALID_CODEUP_STATES.has(obj.codeupState)
+      ? (obj.codeupState as CodeupStateFilter)
+      : 'opened'
+  const codeupRole: CodeupRoleFilter =
+    typeof obj.codeupRole === 'string' && VALID_CODEUP_ROLES.has(obj.codeupRole)
+      ? (obj.codeupRole as CodeupRoleFilter)
+      : 'all'
+  const flowPipelineId =
+    typeof obj.flowPipelineId === 'string' && obj.flowPipelineId.trim()
+      ? obj.flowPipelineId.trim()
+      : null
+  const flowStatusFilter: FlowStatusFilter =
+    typeof obj.flowStatusFilter === 'string' && VALID_FLOW_STATUSES.has(obj.flowStatusFilter)
+      ? (obj.flowStatusFilter as FlowStatusFilter)
+      : 'all'
+
+  return {
+    activeModule,
+    projectId,
+    category,
+    preset,
+    sprintId,
+    sprintName,
+    statusIds,
+    statusNames,
+    search,
+    orderBy,
+    sort,
+    viewMode,
+    visibleColumns,
+    onlyWithWorkspace,
+    lastOrcaProjectId,
+    lastAgent,
+    codeupRepoId,
+    codeupState,
+    codeupRole,
+    flowPipelineId,
+    flowStatusFilter
+  }
+}
+
+export function getPrefs(): PanelPreferences {
+  return normalizePrefs(read(prefsAtom))
+}
+
+export function patchPrefs(patch: Partial<PanelPreferences>): PanelPreferences {
+  const next = { ...getPrefs(), ...patch }
+  set(prefsAtom, next)
+  return next
+}
+
+export function setActiveModule(mod: PanelModule): void {
+  if (getPrefs().activeModule === mod) return
+  patchPrefs({ activeModule: mod })
+}
+
+export function getStatusTone(statusName: string): Tone {
+  const s = statusName.toLowerCase()
+  if (/已完成|完成|已关闭|关闭|已解决|已发布|已修复|done|closed|resolved|fixed/.test(s)) {
+    return 'success'
+  }
+  if (/拒绝|驳回|阻塞|挂起|失败|blocked|rejected|failed|reopen/.test(s)) {
+    return 'danger'
+  }
+  if (/待确认|待处理|新建|待开发|未开始|todo|open|new|pending|triage/.test(s)) {
+    return 'neutral'
+  }
+  if (/测试|验收|评审|审查|review|testing|verify/.test(s)) {
+    return 'warning'
+  }
+  if (/进行中|开发中|处理中|修复中|doing|progress|active/.test(s)) {
+    return 'accent'
+  }
+  return 'neutral'
+}
+
+export function formatDateTime(ms: number | null): string {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return '-'
+  const d = new Date(ms)
+  if (!Number.isFinite(d.getTime())) return '-'
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+export function mergeStatusOptions(
+  workflow: readonly YunxiaoStatusOption[],
+  observed: readonly YunxiaoStatusOption[],
+  selectedIds: readonly string[],
+  selectedNames: Readonly<Record<string, string>>
+): YunxiaoStatusOption[] {
+  const map = new Map<string, string>()
+  for (const s of workflow) {
+    if (s.id) map.set(s.id, s.name || s.id)
+  }
+  for (const s of observed) {
+    if (s.id && !map.has(s.id)) map.set(s.id, s.name || s.id)
+  }
+  for (const id of selectedIds) {
+    if (id && !map.has(id)) map.set(id, selectedNames[id] || id)
+  }
+  return Array.from(map.entries()).map(([id, name]) => ({ id, name }))
+}
+
+export function groupWorkitemsByStatus(
+  items: readonly WorkItemSummary[]
+): { key: string; name: string; items: WorkItemSummary[] }[] {
+  const groups = new Map<string, { key: string; name: string; items: WorkItemSummary[] }>()
+  for (const item of items) {
+    const key = item.statusId || item.statusName || 'unknown'
+    const existing = groups.get(key)
+    if (existing) {
+      existing.items.push(item)
+    } else {
+      groups.set(key, { key, name: item.statusName || '未知状态', items: [item] })
+    }
+  }
+  return Array.from(groups.values())
+}
+
+export function handleUnauthorized(error: YunxiaoError): void {
+  if (error.code === 'unauthorized') {
+    set(needsReauthAtom, true)
+    set(connectErrorAtom, error.message)
+  }
+}
+
+async function fetchSprintsFor(projectId: string, runId: number): Promise<void> {
+  const seq = ++sprintsReqSeq
+  try {
+    const res = await plugin.request('yunxiao.listSprints', { projectId })
+    if (runId !== panelRunId || seq !== sprintsReqSeq) return
+    if (res.ok) {
+      set(sprintsAtom, res.data.sprints)
+      const cur = getPrefs()
+      if (cur.sprintId) {
+        const match = res.data.sprints.find((s) => s.id === cur.sprintId)
+        if (match && match.name !== cur.sprintName) {
+          patchPrefs({ sprintName: match.name })
+        }
+      }
+    } else if (res.error.code === 'unauthorized') {
+      handleUnauthorized(res.error)
+    }
+  } catch {
+    // Sprints are auxiliary; fail silently.
+  }
+}
+
+export function mergeAssigneeOptions(
+  currentUser: YunxiaoUser | null,
+  orgMembers: readonly YunxiaoOrgMember[],
+  workitems: readonly WorkItemSummary[],
+  extra?: { userId: string; name: string } | null
+): { value: string; label: string; name: string }[] {
+  const map = new Map<string, { label: string; name: string }>()
+  if (currentUser?.id) {
+    map.set(currentUser.id, { label: `${currentUser.name}（我）`, name: currentUser.name })
+  }
+  for (const m of orgMembers) {
+    if (m.userId && !map.has(m.userId)) {
+      map.set(m.userId, { label: m.name, name: m.name })
+    }
+  }
+  for (const item of workitems) {
+    if (item.assignedToId && item.assignedToName && !map.has(item.assignedToId)) {
+      map.set(item.assignedToId, { label: item.assignedToName, name: item.assignedToName })
+    }
+    if (item.creatorId && item.creatorName && !map.has(item.creatorId)) {
+      map.set(item.creatorId, { label: item.creatorName, name: item.creatorName })
+    }
+  }
+  if (extra?.userId && !map.has(extra.userId)) {
+    map.set(extra.userId, { label: extra.name || extra.userId, name: extra.name || extra.userId })
+  }
+  return Array.from(map.entries()).map(([value, meta]) => ({
+    value,
+    label: meta.label,
+    name: meta.name
+  }))
+}
+
+export async function loadOrgMembers(query?: string): Promise<void> {
+  const trimmed = query?.trim() ?? ''
+  if (!trimmed && read(orgMembersAtom).length > 0) return
+  const runId = panelRunId
+  const seq = ++membersReqSeq
+  set(orgMembersLoadingAtom, true)
+  try {
+    const res = await plugin.request('yunxiao.listMembers', trimmed ? { query: trimmed } : {})
+    if (runId !== panelRunId || seq !== membersReqSeq) return
+    set(orgMembersLoadingAtom, false)
+    if (res.ok) {
+      if (trimmed) {
+        const merged = new Map<string, YunxiaoOrgMember>()
+        for (const m of read(orgMembersAtom)) merged.set(m.userId, m)
+        for (const m of res.data.members) merged.set(m.userId, m)
+        set(orgMembersAtom, Array.from(merged.values()))
+      } else {
+        set(orgMembersAtom, res.data.members)
+      }
+    } else if (res.error.code === 'unauthorized') {
+      handleUnauthorized(res.error)
+    }
+  } catch {
+    if (runId === panelRunId && seq === membersReqSeq) {
+      set(orgMembersLoadingAtom, false)
+    }
+  }
+}
+
+async function fetchStatusesFor(projectId: string, category: WorkitemCategory, runId: number): Promise<void> {
+  const seq = ++statusReqSeq
+  try {
+    const res = await plugin.request('yunxiao.listStatuses', { projectId, category })
+    if (runId !== panelRunId || seq !== statusReqSeq) return
+    if (res.ok) {
+      set(workflowStatusesAtom, res.data.statuses)
+      const cur = getPrefs()
+      if (res.data.statuses.length > 0) {
+        const nextNames = { ...cur.statusNames }
+        let changed = false
+        for (const s of res.data.statuses) {
+          if (cur.statusIds.includes(s.id) && nextNames[s.id] !== s.name) {
+            nextNames[s.id] = s.name
+            changed = true
+          }
+        }
+        if (changed) patchPrefs({ statusNames: nextNames })
+      }
+    } else if (res.error.code === 'unauthorized') {
+      handleUnauthorized(res.error)
+    }
+  } catch {
+    // Status workflow fetch is best-effort; observed statuses from list remain available.
+  }
+}
+
+export async function loadWorkitems(targetPage?: number): Promise<void> {
+  const runId = panelRunId
+  const cur = getPrefs()
+  if (!cur.projectId) {
+    set(workitemsAtom, [])
+    set(paginationAtom, EMPTY_PAGINATION)
+    set(listLoadingAtom, false)
+    set(listErrorAtom, null)
+    return
+  }
+
+  const page = Math.max(1, targetPage ?? read(pageAtom))
+  set(pageAtom, page)
+  set(listLoadingAtom, true)
+  set(listErrorAtom, null)
+  set(selectedTableKeysAtom, [])
+
+  const seq = ++listReqSeq
+  try {
+    const res = await plugin.request('yunxiao.searchWorkitems', {
+      projectId: cur.projectId,
+      category: cur.category,
+      preset: cur.preset,
+      sprintId: cur.sprintId,
+      statusIds: cur.statusIds,
+      search: cur.search,
+      orderBy: cur.orderBy,
+      sort: cur.sort,
+      page,
+      perPage: read(pageSizeAtom)
+    })
+    if (runId !== panelRunId || seq !== listReqSeq) return
+
+    if (!res.ok) {
+      set(listErrorAtom, res.error)
+      set(listLoadingAtom, false)
+      handleUnauthorized(res.error)
+      return
+    }
+
+    set(workitemsAtom, res.data.items)
+    set(paginationAtom, res.data.pagination)
+    set(pageAtom, res.data.pagination.page)
+    set(listLoadingAtom, false)
+
+    // Merge newly observed statuses so filter dropdown stays useful even without workflow API.
+    const prevObserved = read(observedStatusesAtom)
+    const map = new Map<string, string>()
+    for (const s of prevObserved) map.set(s.id, s.name)
+    for (const s of res.data.observedStatuses) map.set(s.id, s.name)
+    set(
+      observedStatusesAtom,
+      Array.from(map.entries()).map(([id, name]) => ({ id, name }))
+    )
+
+    const nextNames = { ...cur.statusNames }
+    let namesChanged = false
+    for (const s of res.data.observedStatuses) {
+      if (cur.statusIds.includes(s.id) && nextNames[s.id] !== s.name) {
+        nextNames[s.id] = s.name
+        namesChanged = true
+      }
+    }
+    if (namesChanged) {
+      patchPrefs({ statusNames: nextNames })
+    }
+  } catch (err) {
+    if (runId !== panelRunId || seq !== listReqSeq) return
+    set(listLoadingAtom, false)
+    set(listErrorAtom, {
+      code: 'network_error',
+      message: err instanceof Error ? err.message : '加载工作项失败，请重试。',
+      retryable: true
+    })
+  }
+}
+
+export async function loadProjects(preferredProjectId?: string | null): Promise<void> {
+  const runId = panelRunId
+  set(projectsLoadingAtom, true)
+  set(projectsErrorAtom, null)
+  try {
+    const res = await plugin.request('yunxiao.listProjects', {})
+    if (runId !== panelRunId) return
+    set(projectsLoadingAtom, false)
+
+    if (!res.ok) {
+      set(projectsErrorAtom, res.error)
+      handleUnauthorized(res.error)
+      return
+    }
+
+    set(currentUserAtom, res.data.user)
+    set(projectsAtom, res.data.projects)
+
+    const cur = getPrefs()
+    const targetId = preferredProjectId ?? cur.projectId
+    const hasTarget = targetId ? res.data.projects.some((p) => p.id === targetId) : false
+    const chosenId = hasTarget ? targetId : (res.data.projects[0]?.id ?? null)
+
+    if (chosenId !== cur.projectId) {
+      set(workflowStatusesAtom, [])
+      set(observedStatusesAtom, [])
+      set(sprintsAtom, [])
+      patchPrefs({ projectId: chosenId, sprintId: null, sprintName: null, statusIds: [], statusNames: {} })
+    }
+
+    if (chosenId) {
+      const updated = getPrefs()
+      void fetchStatusesFor(chosenId, updated.category, runId)
+      void fetchSprintsFor(chosenId, runId)
+      await loadWorkitems(1)
+    } else {
+      set(workitemsAtom, [])
+      set(paginationAtom, EMPTY_PAGINATION)
+    }
+  } catch (err) {
+    if (runId !== panelRunId) return
+    set(projectsLoadingAtom, false)
+    set(projectsErrorAtom, {
+      code: 'network_error',
+      message: err instanceof Error ? err.message : '加载项目列表失败，请重试。',
+      retryable: true
+    })
+  }
+}
+
+export async function bootstrap(ctx?: PanelContext): Promise<void> {
+  const runId = panelRunId
+  const curPrefs = normalizePrefs(read(prefsAtom))
+  set(searchDraftAtom, curPrefs.search)
+  set(bootingAtom, true)
+
+  try {
+    const status = await plugin.request('yunxiao.getStatus', {})
+    if (!isRunActive(runId, ctx)) return
+
+    set(secretsProtectionAtom, status.secretsProtection)
+    set(pageSizeAtom, status.pageSize || 20)
+    set(orgIdInputAtom, status.organizationId)
+    set(currentUserAtom, status.user)
+    set(configuredAtom, status.configured)
+    set(needsReauthAtom, false)
+    set(bootingAtom, false)
+
+    if (status.configured) {
+      void refreshOrcaState()
+      await loadProjects(curPrefs.projectId)
+    }
+  } catch (err) {
+    if (!isRunActive(runId, ctx)) return
+    set(bootingAtom, false)
+    set(configuredAtom, false)
+    set(connectErrorAtom, err instanceof Error ? err.message : '初始化云效面板失败。')
+  }
+}
+
+export async function connect(): Promise<void> {
+  const runId = panelRunId
+  const organizationId = read(orgIdInputAtom).trim()
+  const token = read(tokenInputAtom).trim()
+
+  if (!organizationId || !token) {
+    set(connectErrorAtom, '请填写组织 ID 和个人访问令牌。')
+    return
+  }
+
+  set(connectingAtom, true)
+  set(connectErrorAtom, null)
+
+  try {
+    const res = await plugin.request('yunxiao.connect', { organizationId, token })
+    if (runId !== panelRunId) return
+    set(connectingAtom, false)
+
+    if (!res.ok) {
+      if (res.error.code === 'secrets_unavailable') {
+        set(secretsProtectionAtom, 'unavailable')
+      }
+      set(connectErrorAtom, res.error.message)
+      return
+    }
+
+    // Never keep the token in memory after a successful connection.
+    set(tokenInputAtom, '')
+    set(connectErrorAtom, null)
+    set(needsReauthAtom, false)
+    set(configuredAtom, true)
+    set(currentUserAtom, res.data.user)
+    set(projectsAtom, res.data.projects)
+    set(projectsErrorAtom, null)
+    set(orgIdInputAtom, res.data.organizationId)
+
+    const cur = getPrefs()
+    const hasCurrent = cur.projectId ? res.data.projects.some((p) => p.id === cur.projectId) : false
+    const chosenId = hasCurrent ? cur.projectId : (res.data.projects[0]?.id ?? null)
+
+    if (chosenId !== cur.projectId) {
+      set(workflowStatusesAtom, [])
+      set(observedStatusesAtom, [])
+      set(sprintsAtom, [])
+      patchPrefs({ projectId: chosenId, sprintId: null, sprintName: null, statusIds: [], statusNames: {} })
+    }
+
+    if (chosenId) {
+      const updated = getPrefs()
+      void fetchStatusesFor(chosenId, updated.category, runId)
+      void fetchSprintsFor(chosenId, runId)
+      await loadWorkitems(1)
+    } else {
+      set(workitemsAtom, [])
+      set(paginationAtom, EMPTY_PAGINATION)
+    }
+  } catch (err) {
+    if (runId !== panelRunId) return
+    set(connectingAtom, false)
+    set(connectErrorAtom, err instanceof Error ? err.message : '连接云效失败，请重试。')
+  }
+}
+
+export async function disconnect(): Promise<void> {
+  const runId = panelRunId
+  try {
+    await plugin.request('yunxiao.disconnect', {})
+  } catch {
+    // Still reset local session UI even if worker already cleared it.
+  }
+  if (runId !== panelRunId) return
+  set(tokenInputAtom, '')
+  set(configuredAtom, false)
+  set(needsReauthAtom, false)
+  set(connectErrorAtom, null)
+  set(currentUserAtom, null)
+  set(projectsAtom, [])
+  set(projectsErrorAtom, null)
+  set(workflowStatusesAtom, [])
+  set(observedStatusesAtom, [])
+  set(sprintsAtom, [])
+  set(orgMembersAtom, [])
+  set(orgMembersLoadingAtom, false)
+  set(workitemUpdatingAtom, false)
+  set(workitemUpdateErrorAtom, null)
+  set(workitemsAtom, [])
+  set(paginationAtom, EMPTY_PAGINATION)
+  set(listErrorAtom, null)
+  set(activeWorkitemIdAtom, null)
+  set(detailAtom, null)
+  set(detailErrorAtom, null)
+  set(selectedTableKeysAtom, [])
+  set(showColumnPickerAtom, false)
+  set(copyFeedbackAtom, null)
+  set(workspaceComposerTargetAtom, null)
+  set(composerErrorAtom, null)
+  set(createFormOpenAtom, false)
+  set(createAssigneeIdAtom, '')
+  set(createAssigneeFilterAtom, '')
+  set(createErrorAtom, null)
+  set(commentDraftAtom, '')
+  set(commentErrorAtom, null)
+}
+
+export function openReauth(): void {
+  set(connectErrorAtom, null)
+  set(tokenInputAtom, '')
+  set(needsReauthAtom, true)
+}
+
+export function cancelReauth(): void {
+  set(tokenInputAtom, '')
+  set(connectErrorAtom, null)
+  set(needsReauthAtom, false)
+}
+
+export function selectProject(projectId: string): void {
+  if (!projectId || projectId === '__empty__') return
+  const cur = getPrefs()
+  if (cur.projectId === projectId) return
+  set(workflowStatusesAtom, [])
+  set(observedStatusesAtom, [])
+  set(sprintsAtom, [])
+  set(activeWorkitemIdAtom, null)
+  set(detailAtom, null)
+  set(detailErrorAtom, null)
+  patchPrefs({ projectId, sprintId: null, sprintName: null, statusIds: [], statusNames: {} })
+  void fetchStatusesFor(projectId, cur.category, panelRunId)
+  void fetchSprintsFor(projectId, panelRunId)
+  void loadWorkitems(1)
+}
+
+export function selectCategory(category: WorkitemCategory): void {
+  const cur = getPrefs()
+  if (cur.category === category) return
+  set(workflowStatusesAtom, [])
+  set(observedStatusesAtom, [])
+  patchPrefs({ category, statusIds: [], statusNames: {} })
+  if (cur.projectId) {
+    void fetchStatusesFor(cur.projectId, category, panelRunId)
+    void loadWorkitems(1)
+  }
+}
+
+export function selectPreset(preset: PresetFilter): void {
+  const cur = getPrefs()
+  if (cur.preset === preset) return
+  patchPrefs({ preset })
+  void loadWorkitems(1)
+}
+
+export function addStatusFilter(statusId: string): void {
+  if (!statusId || statusId === '__none__') return
+  const cur = getPrefs()
+  if (cur.statusIds.includes(statusId)) return
+  const all = mergeStatusOptions(
+    read(workflowStatusesAtom),
+    read(observedStatusesAtom),
+    cur.statusIds,
+    cur.statusNames
+  )
+  const label = all.find((s) => s.id === statusId)?.name ?? statusId
+  patchPrefs({
+    statusIds: [...cur.statusIds, statusId],
+    statusNames: { ...cur.statusNames, [statusId]: label }
+  })
+  void loadWorkitems(1)
+}
+
+export function removeStatusFilter(statusId: string): void {
+  const cur = getPrefs()
+  const nextIds = cur.statusIds.filter((id) => id !== statusId)
+  const nextNames = { ...cur.statusNames }
+  delete nextNames[statusId]
+  patchPrefs({ statusIds: nextIds, statusNames: nextNames })
+  void loadWorkitems(1)
+}
+
+export function applySearch(overrideText?: string): void {
+  const text = (overrideText !== undefined ? overrideText : read(searchDraftAtom)).trim()
+  set(searchDraftAtom, text)
+  patchPrefs({ search: text })
+  void loadWorkitems(1)
+}
+
+export function clearSearch(): void {
+  set(searchDraftAtom, '')
+  const cur = getPrefs()
+  if (!cur.search) return
+  patchPrefs({ search: '' })
+  void loadWorkitems(1)
+}
+
+export function clearAllFilters(): void {
+  set(searchDraftAtom, '')
+  patchPrefs({
+    preset: 'all',
+    sprintId: null,
+    sprintName: null,
+    statusIds: [],
+    statusNames: {},
+    search: '',
+    onlyWithWorkspace: false
+  })
+  void loadWorkitems(1)
+}
+
+export function selectSprint(sprintId: string): void {
+  const nextId = sprintId === '__all__' ? null : sprintId
+  const cur = getPrefs()
+  if (cur.sprintId === nextId) return
+  const sprintName = nextId
+    ? (read(sprintsAtom).find((s) => s.id === nextId)?.name ?? nextId)
+    : null
+  patchPrefs({ sprintId: nextId, sprintName })
+  void loadWorkitems(1)
+}
+
+export async function updateActiveWorkitem(patch: {
+  status?: string
+  assignedTo?: string
+}): Promise<void> {
+  const detail = read(detailAtom)
+  if (!detail) return
+  const runId = panelRunId
+  set(workitemUpdatingAtom, true)
+  set(workitemUpdateErrorAtom, null)
+  try {
+    const res = await plugin.request('yunxiao.updateWorkitem', {
+      workitemId: detail.id,
+      ...(patch.status ? { status: patch.status } : {}),
+      ...(patch.assignedTo ? { assignedTo: patch.assignedTo } : {})
+    })
+    if (runId !== panelRunId) return
+    set(workitemUpdatingAtom, false)
+    if (!res.ok) {
+      set(workitemUpdateErrorAtom, res.error.message)
+      handleUnauthorized(res.error)
+      return
+    }
+    showFeedback('success', patch.status ? '工作项状态已更新' : '工作项负责人已更新')
+    void openDetail(detail.id)
+    void loadWorkitems(read(pageAtom))
+  } catch (err) {
+    if (runId !== panelRunId) return
+    set(workitemUpdatingAtom, false)
+    set(workitemUpdateErrorAtom, err instanceof Error ? err.message : '更新工作项失败。')
+  }
+}
+
+export function toggleOnlyWithWorkspace(): void {
+  const cur = getPrefs()
+  patchPrefs({ onlyWithWorkspace: !cur.onlyWithWorkspace })
+}
+
+export function setSort(orderBy: SortField, sort: SortDirection): void {
+  const cur = getPrefs()
+  if (cur.orderBy === orderBy && cur.sort === sort) return
+  patchPrefs({ orderBy, sort })
+  void loadWorkitems(1)
+}
+
+export function setViewMode(viewMode: ViewMode): void {
+  patchPrefs({ viewMode })
+}
+
+export function toggleColumn(columnKey: ColumnKey): void {
+  const cur = getPrefs()
+  const exists = cur.visibleColumns.includes(columnKey)
+  if (exists) {
+    if (cur.visibleColumns.length <= 1) return
+    patchPrefs({ visibleColumns: cur.visibleColumns.filter((k) => k !== columnKey) })
+  } else {
+    patchPrefs({ visibleColumns: [...cur.visibleColumns, columnKey] })
+  }
+}
+
+export function goToPage(nextPage: number): void {
+  const page = Math.max(1, Math.round(nextPage))
+  const current = read(paginationAtom)
+  if (page === read(pageAtom)) return
+  if (page > current.page && !current.hasNextPage) return
+  void loadWorkitems(page)
+}
+
+export function refreshList(): void {
+  const cur = getPrefs()
+  if (cur.projectId) {
+    void fetchStatusesFor(cur.projectId, cur.category, panelRunId)
+  }
+  if (read(projectsAtom).length === 0) {
+    void loadProjects(cur.projectId)
+  } else {
+    void loadWorkitems(read(pageAtom))
+  }
+}
+
+export async function openDetail(workitemId: string): Promise<void> {
+  if (!workitemId) return
+  const runId = panelRunId
+  if (read(activeWorkitemIdAtom) !== workitemId) {
+    set(commentDraftAtom, '')
+  }
+  set(commentErrorAtom, null)
+  set(workitemUpdateErrorAtom, null)
+  set(activeWorkitemIdAtom, workitemId)
+  set(detailLoadingAtom, true)
+  set(detailErrorAtom, null)
+  set(detailAtom, null)
+  void loadOrgMembers()
+
+  const seq = ++detailReqSeq
+  try {
+    const res = await plugin.request('yunxiao.getWorkitemDetail', { workitemId })
+    if (runId !== panelRunId || seq !== detailReqSeq) return
+    set(detailLoadingAtom, false)
+    if (!res.ok) {
+      set(detailErrorAtom, res.error)
+      handleUnauthorized(res.error)
+      return
+    }
+    set(detailAtom, res.data)
+  } catch (err) {
+    if (runId !== panelRunId || seq !== detailReqSeq) return
+    set(detailLoadingAtom, false)
+    set(detailErrorAtom, {
+      code: 'network_error',
+      message: err instanceof Error ? err.message : '加载工作项详情失败，请重试。',
+      retryable: true
+    })
+  }
+}
+
+export function refreshDetail(): void {
+  const id = read(activeWorkitemIdAtom)
+  if (id) void openDetail(id)
+}
+
+export function closeDetail(): void {
+  detailReqSeq += 1
+  set(activeWorkitemIdAtom, null)
+  set(detailAtom, null)
+  set(detailErrorAtom, null)
+  set(detailLoadingAtom, false)
+}
+
+export function showFeedback(kind: 'success' | 'error', text: string): void {
+  const runId = panelRunId
+  clearCopyTimer()
+  set(copyFeedbackAtom, { kind, text })
+  copyTimer = setTimeout(() => {
+    if (runId === panelRunId) {
+      set(copyFeedbackAtom, null)
+    }
+    copyTimer = null
+  }, 3500)
+}
+
+export async function copyTextWithFeedback(text: string, label: string): Promise<void> {
+  const runId = panelRunId
+  try {
+    const res = await plugin.request('yunxiao.copyText', { text })
+    if (runId !== panelRunId) return
+    if (res.ok) {
+      showFeedback('success', `已复制${label}`)
+    } else {
+      showFeedback('error', res.message)
+    }
+  } catch (err) {
+    if (runId !== panelRunId) return
+    showFeedback('error', err instanceof Error ? err.message : `复制${label}失败。`)
+  }
+}
+
+export async function copySerialNumber(serialNumber: string): Promise<void> {
+  await copyTextWithFeedback(serialNumber, `编号：${serialNumber}`)
+}
+
+export async function copySuggestedBranch(
+  item: Pick<WorkItemSummary, 'serialNumber' | 'categoryId' | 'workitemTypeName'>
+): Promise<void> {
+  const branch = suggestBranchName(item)
+  await copyTextWithFeedback(branch, `分支名：${branch}`)
+}
+
+export async function refreshOrcaState(): Promise<void> {
+  const runId = panelRunId
+  const reqSeq = ++orcaStateReqSeq
+  const mutSeq = linksMutationSeq
+  set(orcaStateLoadingAtom, true)
+  set(orcaStateErrorAtom, null)
+  try {
+    const res = await plugin.request('orca.getWorkspaceState', {})
+    if (runId !== panelRunId || reqSeq !== orcaStateReqSeq) return
+    set(orcaStateLoadingAtom, false)
+    if (!res.ok) {
+      set(orcaStateErrorAtom, res.error)
+      return
+    }
+    set(orcaProjectsAtom, res.data.projects)
+    set(orcaWorkspacesAtom, res.data.workspaces)
+    set(focusedWorkspaceIdAtom, res.data.focusedWorkspaceId)
+    if (mutSeq === linksMutationSeq) {
+      set(workspaceLinksAtom, res.data.links)
+    }
+
+    // Fill default selections in composer when opened before state arrived.
+    const curPrefs = getPrefs()
+    const gitProjects = res.data.projects.filter((p) => p.kind === 'git')
+    if (!read(composerProjectIdAtom) && gitProjects.length > 0) {
+      const preferred =
+        curPrefs.lastOrcaProjectId && gitProjects.some((p) => p.id === curPrefs.lastOrcaProjectId)
+          ? curPrefs.lastOrcaProjectId
+          : gitProjects[0].id
+      set(composerProjectIdAtom, preferred)
+    }
+    if (!read(composerWorkspaceIdAtom) && res.data.workspaces.length > 0) {
+      const preferredWs =
+        res.data.focusedWorkspaceId &&
+        res.data.workspaces.some((w) => w.id === res.data.focusedWorkspaceId)
+          ? res.data.focusedWorkspaceId
+          : res.data.workspaces[0].id
+      set(composerWorkspaceIdAtom, preferredWs)
+    }
+  } catch (err) {
+    if (runId !== panelRunId) return
+    set(orcaStateLoadingAtom, false)
+    set(orcaStateErrorAtom, {
+      code: 'network_error',
+      message: err instanceof Error ? err.message : '读取 Orca 项目与工作区失败。',
+      retryable: true
+    })
+  }
+}
+
+export function openWorkspaceComposerForTarget(target: WorkspaceComposerTarget): void {
+  const runId = panelRunId
+  const curPrefs = getPrefs()
+  const gitProjects = read(orcaProjectsAtom).filter((p) => p.kind === 'git')
+  const workspaces = read(orcaWorkspacesAtom)
+  const focusedId = read(focusedWorkspaceIdAtom)
+
+  const defaultProject =
+    curPrefs.lastOrcaProjectId && gitProjects.some((p) => p.id === curPrefs.lastOrcaProjectId)
+      ? curPrefs.lastOrcaProjectId
+      : (gitProjects[0]?.id ?? '')
+  const defaultWorkspace =
+    focusedId && workspaces.some((w) => w.id === focusedId)
+      ? focusedId
+      : (workspaces[0]?.id ?? '')
+
+  set(workspaceComposerTargetAtom, target)
+  set(composerModeAtom, target.initialMode)
+  set(composerProjectIdAtom, defaultProject)
+  set(composerWorkspaceIdAtom, defaultWorkspace)
+  set(composerBranchNameAtom, target.suggestedBranch)
+  set(composerBaseBranchAtom, '')
+  set(composerAgentAtom, curPrefs.lastAgent || 'claude')
+  set(composerPromptAtom, target.initialPrompt)
+  set(composerPromptDirtyAtom, false)
+  set(composerOpenAfterAtom, true)
+  set(composerSkipSetupAtom, false)
+  set(composerSubmittingAtom, false)
+  set(composerErrorAtom, null)
+
+  void refreshOrcaState()
+
+  if (target.enrichWorkitemId) {
+    const enrichId = target.enrichWorkitemId
+    const seq = ++composerDetailReqSeq
+    set(composerPromptLoadingAtom, true)
+    void plugin
+      .request('yunxiao.getWorkitemDetail', { workitemId: enrichId })
+      .then((res) => {
+        if (runId !== panelRunId || seq !== composerDetailReqSeq) return
+        set(composerPromptLoadingAtom, false)
+        const active = read(workspaceComposerTargetAtom)
+        if (!active || active.id !== target.id || read(composerPromptDirtyAtom)) return
+        if (res.ok) {
+          set(composerPromptAtom, buildWorkitemPrompt(res.data))
+        }
+      })
+      .catch(() => {
+        if (runId === panelRunId && seq === composerDetailReqSeq) {
+          set(composerPromptLoadingAtom, false)
+        }
+      })
+  } else {
+    set(composerPromptLoadingAtom, false)
+  }
+}
+
+export function openWorkspaceComposer(
+  item: WorkItemSummary | WorkItemDetail,
+  mode: ComposerMode = 'create'
+): void {
+  const hasFullDetail = 'description' in item && typeof item.description === 'string'
+  openWorkspaceComposerForTarget({
+    kind: 'workitem',
+    id: item.id,
+    badge: item.serialNumber,
+    title: item.subject,
+    suggestedBranch: suggestBranchName(item),
+    initialPrompt: buildWorkitemPrompt(item),
+    initialMode: mode,
+    linkableWorkitemId: item.id,
+    enrichWorkitemId: hasFullDetail ? undefined : item.id
+  })
+}
+
+export function closeWorkspaceComposer(): void {
+  composerDetailReqSeq += 1
+  set(workspaceComposerTargetAtom, null)
+  set(composerPromptLoadingAtom, false)
+  set(composerErrorAtom, null)
+  set(composerSubmittingAtom, false)
+}
+
+export async function submitWorkspaceComposer(): Promise<void> {
+  const target = read(workspaceComposerTargetAtom)
+  if (!target) return
+  const runId = panelRunId
+  const mode = read(composerModeAtom)
+  const rawAgent = read(composerAgentAtom)
+  const agent = rawAgent && rawAgent !== '__none__' ? rawAgent : ''
+  const prompt = read(composerPromptAtom).trim()
+  const openAfter = read(composerOpenAfterAtom)
+  const recordLink = Boolean(target.linkableWorkitemId)
+
+  set(composerSubmittingAtom, true)
+  set(composerErrorAtom, null)
+
+  try {
+    if (mode === 'create') {
+      const projectId = read(composerProjectIdAtom)
+      const name = read(composerBranchNameAtom).trim()
+      const baseBranch = read(composerBaseBranchAtom).trim()
+      const skipSetup = read(composerSkipSetupAtom)
+      const project = read(orcaProjectsAtom).find((p) => p.id === projectId)
+      if (!projectId || !name) {
+        set(composerSubmittingAtom, false)
+        set(composerErrorAtom, '请选择 Git 项目并填写工作区/分支名。')
+        return
+      }
+      const res = await plugin.request('orca.createWorkspaceFromWorkitem', {
+        workitemId: target.linkableWorkitemId ?? target.id,
+        projectId,
+        hostId: project?.hostId ?? null,
+        name,
+        ...(baseBranch ? { baseBranch } : {}),
+        ...(agent ? { agent } : {}),
+        ...(agent && prompt ? { prompt } : {}),
+        skipSetup,
+        open: openAfter,
+        projectName: project?.name ?? null,
+        recordLink
+      })
+      if (runId !== panelRunId) return
+      set(composerSubmittingAtom, false)
+      if (!res.ok) {
+        set(composerErrorAtom, res.error.message)
+        return
+      }
+      patchPrefs({
+        lastOrcaProjectId: projectId,
+        ...(agent ? { lastAgent: agent } : {})
+      })
+      linksMutationSeq += 1
+      set(workspaceLinksAtom, res.data.links)
+      closeWorkspaceComposer()
+      showFeedback('success', agent ? `已创建工作区 ${name} 并启动 ${agent}` : `已创建工作区 ${name}`)
+      void refreshOrcaState()
+      return
+    }
+
+    if (mode === 'launch') {
+      const workspaceId = read(composerWorkspaceIdAtom)
+      if (!workspaceId || !agent) {
+        set(composerSubmittingAtom, false)
+        set(composerErrorAtom, '请选择工作区与 Agent。')
+        return
+      }
+      const res = await plugin.request('orca.launchAgentInWorkspace', {
+        workitemId: target.linkableWorkitemId ?? target.id,
+        workspaceId,
+        agent,
+        ...(prompt ? { prompt } : {}),
+        open: openAfter,
+        recordLink
+      })
+      if (runId !== panelRunId) return
+      set(composerSubmittingAtom, false)
+      if (!res.ok) {
+        set(composerErrorAtom, res.error.message)
+        return
+      }
+      patchPrefs({ lastAgent: agent })
+      linksMutationSeq += 1
+      set(workspaceLinksAtom, res.data.links)
+      closeWorkspaceComposer()
+      showFeedback('success', recordLink ? `已在工作区启动 ${agent} 并关联` : `已在工作区启动 ${agent}`)
+      return
+    }
+
+    const workspaceId = read(composerWorkspaceIdAtom)
+    if (!workspaceId || !target.linkableWorkitemId) {
+      set(composerSubmittingAtom, false)
+      set(composerErrorAtom, '请选择要关联的工作区。')
+      return
+    }
+    const res = await plugin.request('orca.linkWorkspace', {
+      workitemId: target.linkableWorkitemId,
+      workspaceId
+    })
+    if (runId !== panelRunId) return
+    set(composerSubmittingAtom, false)
+    if (!res.ok) {
+      set(composerErrorAtom, res.error.message)
+      return
+    }
+    linksMutationSeq += 1
+    set(workspaceLinksAtom, res.data.links)
+    closeWorkspaceComposer()
+    showFeedback('success', '已关联工作区')
+  } catch (err) {
+    if (runId !== panelRunId) return
+    set(composerSubmittingAtom, false)
+    set(composerErrorAtom, err instanceof Error ? err.message : '操作失败，请重试。')
+  }
+}
+
+export async function openLinkedWorkspace(workspaceId: string): Promise<void> {
+  const runId = panelRunId
+  try {
+    const res = await plugin.request('orca.openWorkspace', { workspaceId })
+    if (runId !== panelRunId) return
+    if (!res.ok) {
+      showFeedback('error', res.error.message)
+    }
+  } catch (err) {
+    if (runId !== panelRunId) return
+    showFeedback('error', err instanceof Error ? err.message : '打开工作区失败。')
+  }
+}
+
+export async function unlinkWorkitemWorkspace(workitemId: string, workspaceId: string): Promise<void> {
+  const runId = panelRunId
+  try {
+    const res = await plugin.request('orca.unlinkWorkspace', { workitemId, workspaceId })
+    if (runId !== panelRunId) return
+    if (res.ok) {
+      linksMutationSeq += 1
+      set(workspaceLinksAtom, res.data.links)
+      showFeedback('success', '已取消关联工作区')
+    } else {
+      showFeedback('error', res.error.message)
+    }
+  } catch (err) {
+    if (runId !== panelRunId) return
+    showFeedback('error', err instanceof Error ? err.message : '取消关联失败。')
+  }
+}
+
+async function loadWorkitemTypesForCreate(category: WorkitemCategory): Promise<void> {
+  const projectId = getPrefs().projectId
+  if (!projectId) {
+    set(createTypesAtom, [])
+    set(createTypeIdAtom, '')
+    return
+  }
+  const runId = panelRunId
+  const seq = ++createTypesReqSeq
+  set(createTypesLoadingAtom, true)
+  set(createErrorAtom, null)
+  try {
+    const res = await plugin.request('yunxiao.listWorkitemTypes', { projectId, category })
+    if (runId !== panelRunId || seq !== createTypesReqSeq) return
+    set(createTypesLoadingAtom, false)
+    if (!res.ok) {
+      set(createTypesAtom, [])
+      set(createTypeIdAtom, '')
+      set(createErrorAtom, res.error.message)
+      handleUnauthorized(res.error)
+      return
+    }
+    set(createTypesAtom, res.data.types)
+    set(createTypeIdAtom, res.data.types[0]?.id ?? '')
+  } catch (err) {
+    if (runId !== panelRunId || seq !== createTypesReqSeq) return
+    set(createTypesLoadingAtom, false)
+    set(createErrorAtom, err instanceof Error ? err.message : '加载工作项类型失败。')
+  }
+}
+
+export function openCreateWorkitem(): void {
+  const curPrefs = getPrefs()
+  set(createCategoryAtom, curPrefs.category)
+  if (!read(createAssigneeIdAtom)) {
+    const userId = read(currentUserAtom)?.id ?? ''
+    if (userId) set(createAssigneeIdAtom, userId)
+  }
+  set(createAssigneeFilterAtom, '')
+  set(createErrorAtom, null)
+  set(createSubmittingAtom, false)
+  set(createFormOpenAtom, true)
+  void loadWorkitemTypesForCreate(curPrefs.category)
+  void loadOrgMembers()
+}
+
+export function closeCreateWorkitem(): void {
+  // Intentionally keep createSubjectDraftAtom, createDescDraftAtom & createAssigneeIdAtom so accidental dismissal keeps drafts.
+  set(createFormOpenAtom, false)
+  set(createAssigneeFilterAtom, '')
+  set(createErrorAtom, null)
+  set(createSubmittingAtom, false)
+}
+
+export function setCreateCategory(category: WorkitemCategory): void {
+  set(createCategoryAtom, category)
+  void loadWorkitemTypesForCreate(category)
+}
+
+export async function submitCreateWorkitem(): Promise<void> {
+  const projectId = getPrefs().projectId
+  const workitemTypeId = read(createTypeIdAtom)
+  const subject = read(createSubjectDraftAtom).trim()
+  const description = read(createDescDraftAtom)
+  const category = read(createCategoryAtom)
+  const assignedTo = read(createAssigneeIdAtom).trim() || read(currentUserAtom)?.id || ''
+
+  if (!projectId || !workitemTypeId || !subject) {
+    set(createErrorAtom, '请选择项目与工作项类型，并填写标题。')
+    return
+  }
+
+  const runId = panelRunId
+  set(createSubmittingAtom, true)
+  set(createErrorAtom, null)
+  try {
+    const res = await plugin.request('yunxiao.createWorkitem', {
+      projectId,
+      workitemTypeId,
+      subject,
+      description,
+      ...(assignedTo ? { assignedTo } : {})
+    })
+    if (runId !== panelRunId) return
+    set(createSubmittingAtom, false)
+    if (!res.ok) {
+      set(createErrorAtom, res.error.message)
+      handleUnauthorized(res.error)
+      return
+    }
+    set(createSubjectDraftAtom, '')
+    set(createDescDraftAtom, '')
+    set(createAssigneeIdAtom, read(currentUserAtom)?.id ?? '')
+    set(createAssigneeFilterAtom, '')
+    set(createFormOpenAtom, false)
+    if (getPrefs().category !== category) {
+      patchPrefs({ category })
+    }
+    showFeedback('success', `已创建工作项：${res.data.serialNumber}`)
+    void loadWorkitems(1)
+    void openDetail(res.data.id)
+  } catch (err) {
+    if (runId !== panelRunId) return
+    set(createSubmittingAtom, false)
+    set(createErrorAtom, err instanceof Error ? err.message : '创建工作项失败。')
+  }
+}
+
+export async function submitComment(): Promise<void> {
+  const workitemId = read(activeWorkitemIdAtom)
+  const content = read(commentDraftAtom).trim()
+  if (!workitemId || !content) {
+    set(commentErrorAtom, '请输入评论内容。')
+    return
+  }
+
+  const runId = panelRunId
+  set(commentSubmittingAtom, true)
+  set(commentErrorAtom, null)
+  try {
+    const res = await plugin.request('yunxiao.createComment', { workitemId, content })
+    if (runId !== panelRunId) return
+    set(commentSubmittingAtom, false)
+    if (!res.ok) {
+      set(commentErrorAtom, res.error.message)
+      handleUnauthorized(res.error)
+      return
+    }
+    set(commentDraftAtom, '')
+    showFeedback('success', '评论已发表')
+    void openDetail(workitemId)
+  } catch (err) {
+    if (runId !== panelRunId) return
+    set(commentSubmittingAtom, false)
+    set(commentErrorAtom, err instanceof Error ? err.message : '发表评论失败。')
+  }
+}
+
+export function subscribeSettingsChanges(ctx: PanelContext): void {
+  ctx.subscriptions.push(
+    settings.onDidChange(({ key }) => {
+      if (key === 'pageSize') {
+        void settings.get('pageSize').then((val) => {
+          if (typeof val === 'number' && Number.isFinite(val)) {
+            set(pageSizeAtom, Math.min(200, Math.max(5, Math.round(val))))
+            if (read(configuredAtom) && !read(needsReauthAtom)) {
+              void loadWorkitems(1)
+            }
+          }
+        })
+      }
+    })
+  )
+}
