@@ -39,6 +39,8 @@ export const STORAGE_WORKSPACE_LINKS_KEY = 'yunxiao.workspaceLinks'
 const STATUS_CACHE_TTL_MS = 5 * 60 * 1000
 const MEMBERS_CACHE_TTL_MS = 5 * 60 * 1000
 const DEFAULT_PAGE_SIZE = 20
+const MAX_ALL_PIPELINES_FANOUT = 30
+const ALL_PIPELINES_CONCURRENCY = 6
 
 type StatusCacheEntry = {
   expiresAt: number
@@ -52,6 +54,7 @@ type MembersCacheEntry = {
 
 let statusCache = new Map<string, StatusCacheEntry>()
 let membersCache = new Map<string, MembersCacheEntry>()
+let pipelineNameCache = new Map<string, string>()
 let cachedUser: YunxiaoUser | null = null
 
 export type WorkerDeps = YunxiaoClientOptions & {
@@ -222,6 +225,7 @@ export function createActivate(deps: WorkerDeps = {}): Activate {
   return function activate(orca: OrcaWorkerApi): void {
     statusCache = new Map()
     membersCache = new Map()
+    pipelineNameCache = new Map()
     cachedUser = null
 
     async function readFocusedWorkspaceMeta(): Promise<{
@@ -348,6 +352,7 @@ export function createActivate(deps: WorkerDeps = {}): Activate {
       cachedUser = null
       statusCache.clear()
       membersCache.clear()
+      pipelineNameCache.clear()
       orca.log('已断开云效连接并清除令牌')
       return { ok: true as const }
     })
@@ -506,8 +511,11 @@ export function createActivate(deps: WorkerDeps = {}): Activate {
 
     orca.panels.handle('yunxiao.copyText', async (input) => {
       const text = typeof input?.text === 'string' ? input.text : ''
-      if (!text.trim() || text.length > 4096) {
+      if (!text.trim()) {
         return { ok: false as const, message: '没有可复制的内容。' }
+      }
+      if (text.length > 128 * 1024) {
+        return { ok: false as const, message: '内容过长，无法复制到剪贴板。' }
       }
       try {
         await writeClipboard(text)
@@ -1258,15 +1266,22 @@ export function createActivate(deps: WorkerDeps = {}): Activate {
       const creds = await readCredentials(orca)
       if (!creds.organizationId || !creds.token) return notConfiguredResult()
       try {
-        const [res, focused] = await Promise.all([
-          flowClient.listPipelines(creds.organizationId, creds.token, {
-            search: input?.search,
-            page: input?.page,
-            perPage: input?.perPage,
-            signal
-          }),
-          readFocusedWorkspaceMeta()
-        ])
+        const listPromise =
+          input?.page !== undefined
+            ? flowClient.listPipelines(creds.organizationId, creds.token, {
+                search: input.search,
+                page: input.page,
+                perPage: input.perPage,
+                signal
+              })
+            : flowClient.listAllPipelines(creds.organizationId, creds.token, {
+                search: input?.search,
+                signal
+              })
+        const [res, focused] = await Promise.all([listPromise, readFocusedWorkspaceMeta()])
+        for (const p of res.items) {
+          pipelineNameCache.set(p.id, p.name)
+        }
         return {
           ok: true,
           data: {
@@ -1286,21 +1301,196 @@ export function createActivate(deps: WorkerDeps = {}): Activate {
       const creds = await readCredentials(orca)
       if (!creds.organizationId || !creds.token) return notConfiguredResult()
       const pipelineId = typeof input?.pipelineId === 'string' ? input.pipelineId.trim() : ''
-      if (!pipelineId) {
-        return { ok: false, error: { code: 'invalid_input', message: '请选择流水线。', retryable: false } }
-      }
       const status: FlowStatusFilter =
         input?.status === 'RUNNING' || input?.status === 'SUCCESS' || input?.status === 'FAIL'
           ? input.status
           : 'all'
+      const page =
+        typeof input?.page === 'number' && Number.isFinite(input.page)
+          ? Math.max(1, Math.round(input.page))
+          : 1
+      const perPage =
+        typeof input?.perPage === 'number' && Number.isFinite(input.perPage)
+          ? Math.min(30, Math.max(1, Math.round(input.perPage)))
+          : 15
+
       try {
-        const data = await flowClient.listPipelineRuns(creds.organizationId, creds.token, pipelineId, {
-          status,
-          page: typeof input?.page === 'number' && Number.isFinite(input.page) ? Math.max(1, Math.round(input.page)) : 1,
-          perPage: input?.perPage,
-          signal
+        if (pipelineId) {
+          const data = await flowClient.listPipelineRuns(
+            creds.organizationId,
+            creds.token,
+            pipelineId,
+            { status, page, perPage, signal }
+          )
+          const knownName = pipelineNameCache.get(pipelineId)
+          return {
+            ok: true,
+            data: {
+              items: data.items.map((r) =>
+                r.pipelineName || !knownName ? r : { ...r, pipelineName: knownName }
+              ),
+              pagination: data.pagination
+            }
+          }
+        }
+
+        // Aggregate recent runs across all pipelines (or the caller-supplied filtered subset).
+        let targetIds: string[] = Array.isArray(input?.pipelineIds)
+          ? Array.from(
+              new Set(
+                input.pipelineIds
+                  .filter((id): id is string => typeof id === 'string')
+                  .map((id) => id.trim())
+                  .filter(Boolean)
+              )
+            )
+          : []
+
+        if (targetIds.length === 0) {
+          const allPipes = await flowClient.listAllPipelines(creds.organizationId, creds.token, {
+            signal
+          })
+          for (const p of allPipes.items) {
+            pipelineNameCache.set(p.id, p.name)
+          }
+          targetIds = allPipes.items.map((p) => p.id)
+        }
+
+        if (targetIds.length === 0) {
+          return {
+            ok: true,
+            data: {
+              items: [],
+              pagination: {
+                page: 1,
+                perPage,
+                total: 0,
+                totalPages: 0,
+                nextPage: null,
+                hasNextPage: false,
+                hitWindowLimit: false
+              },
+              sampledPipelines: 0,
+              totalPipelines: 0
+            }
+          }
+        }
+
+        if (targetIds.length === 1) {
+          const singleId = targetIds[0]
+          const data = await flowClient.listPipelineRuns(
+            creds.organizationId,
+            creds.token,
+            singleId,
+            { status, page, perPage, signal }
+          )
+          const knownName = pipelineNameCache.get(singleId)
+          return {
+            ok: true,
+            data: {
+              items: data.items.map((r) =>
+                r.pipelineName || !knownName ? r : { ...r, pipelineName: knownName }
+              ),
+              pagination: data.pagination,
+              sampledPipelines: 1,
+              totalPipelines: 1
+            }
+          }
+        }
+
+        const totalPipelines = targetIds.length
+        const sampledIds = targetIds.slice(0, MAX_ALL_PIPELINES_FANOUT)
+        const perPipeline = sampledIds.length <= 10 ? 10 : sampledIds.length <= 20 ? 5 : 3
+
+        const collected: {
+          runId: string
+          pipelineId: string
+          pipelineName?: string | null
+          status: string
+          triggerMode: number | null
+          creator: string | null
+          startTime: number | null
+          endTime: number | null
+        }[] = []
+        let firstError: unknown = null
+        let unauthorizedError: unknown = null
+        let succeeded = 0
+        let cursor = 0
+
+        const runWorker = async () => {
+          while (cursor < sampledIds.length) {
+            if (unauthorizedError) return
+            const idx = cursor
+            cursor += 1
+            const pid = sampledIds[idx]
+            try {
+              const res = await flowClient.listPipelineRuns(
+                creds.organizationId,
+                creds.token,
+                pid,
+                { status, page: 1, perPage: perPipeline, signal }
+              )
+              succeeded += 1
+              const knownName = pipelineNameCache.get(pid)
+              for (const r of res.items) {
+                collected.push(r.pipelineName || !knownName ? r : { ...r, pipelineName: knownName })
+              }
+            } catch (err) {
+              const mapped = toYunxiaoError(err, creds.token)
+              if (mapped.code === 'unauthorized') {
+                unauthorizedError = err
+                return
+              }
+              if (firstError === null) firstError = err
+            }
+          }
+        }
+
+        const workerCount = Math.min(ALL_PIPELINES_CONCURRENCY, sampledIds.length)
+        await Promise.all(Array.from({ length: workerCount }, () => runWorker()))
+
+        if (unauthorizedError) throw unauthorizedError
+        if (succeeded === 0 && firstError !== null) throw firstError
+        if (firstError !== null) {
+          orca.log('部分流水线运行记录加载失败，已返回成功汇总的记录')
+        }
+
+        collected.sort((a, b) => {
+          const timeA = a.startTime ?? a.endTime ?? 0
+          const timeB = b.startTime ?? b.endTime ?? 0
+          if (timeB !== timeA) return timeB - timeA
+          const numA = Number(a.runId)
+          const numB = Number(b.runId)
+          if (Number.isFinite(numA) && Number.isFinite(numB) && numB !== numA) {
+            return numB - numA
+          }
+          return b.runId.localeCompare(a.runId)
         })
-        return { ok: true, data }
+
+        const total = collected.length
+        const totalPages = total > 0 ? Math.ceil(total / perPage) : 0
+        const safePage = totalPages > 0 ? Math.min(page, totalPages) : 1
+        const start = (safePage - 1) * perPage
+        const items = collected.slice(start, start + perPage)
+        const hasNextPage = safePage * perPage < total
+
+        return {
+          ok: true,
+          data: {
+            items,
+            pagination: {
+              page: safePage,
+              perPage,
+              total,
+              totalPages,
+              nextPage: hasNextPage ? safePage + 1 : null,
+              hasNextPage,
+              hitWindowLimit: false
+            },
+            sampledPipelines: sampledIds.length,
+            totalPipelines
+          }
+        }
       } catch (err) {
         const error = toYunxiaoError(err, creds.token)
         orca.log(`加载流水线运行记录失败（${error.code}）：${error.message}`)
@@ -1439,6 +1629,7 @@ export function createActivate(deps: WorkerDeps = {}): Activate {
 export async function deactivate(): Promise<void> {
   statusCache.clear()
   membersCache.clear()
+  pipelineNameCache.clear()
   cachedUser = null
 }
 

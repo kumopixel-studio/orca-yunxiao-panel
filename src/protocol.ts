@@ -293,6 +293,7 @@ export type FlowPipeline = {
 export type FlowPipelineRunSummary = {
   runId: string
   pipelineId: string
+  pipelineName?: string | null
   status: string
   triggerMode: number | null
   creator: string | null
@@ -582,7 +583,8 @@ declare module 'orca' {
     }
     'flow.listPipelineRuns': {
       input: {
-        pipelineId: string
+        pipelineId?: string | null
+        pipelineIds?: string[]
         status: FlowStatusFilter
         page: number
         perPage?: number
@@ -590,6 +592,8 @@ declare module 'orca' {
       output: YunxiaoResult<{
         items: FlowPipelineRunSummary[]
         pagination: PaginationMeta
+        sampledPipelines?: number
+        totalPipelines?: number
       }>
     }
     'flow.getPipelineRunDetail': {

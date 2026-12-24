@@ -492,4 +492,34 @@ describe('flow-client', () => {
         err.message.includes('Flow')
     )
   })
+
+  test('listAllPipelines paginates through multiple pages until short page', async () => {
+    const pages: number[] = []
+    const client = createFlowClient({
+      fetchFn: async (url) => {
+        const parsed = new URL(String(url))
+        const page = Number(parsed.searchParams.get('page'))
+        pages.push(page)
+        if (page === 1) {
+          return jsonResponse(
+            Array.from({ length: 30 }, (_, i) => ({ id: i + 1, name: `流水线 ${i + 1}` })),
+            { headers: { 'x-page': '1', 'x-per-page': '30', 'x-total': '32', 'x-total-pages': '2' } }
+          )
+        }
+        return jsonResponse(
+          [
+            { id: 31, name: '流水线 31' },
+            { id: 32, name: '流水线 32' }
+          ],
+          { headers: { 'x-page': '2', 'x-per-page': '30', 'x-total': '32', 'x-total-pages': '2' } }
+        )
+      }
+    })
+
+    const res = await client.listAllPipelines('org-1', SAMPLE_TOKEN)
+    assert.deepEqual(pages, [1, 2])
+    assert.equal(res.items.length, 32)
+    assert.equal(res.pagination.total, 32)
+    assert.equal(res.pagination.hasNextPage, false)
+  })
 })

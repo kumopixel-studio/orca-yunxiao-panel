@@ -1,7 +1,9 @@
 import {
+  Badge,
   Box,
   Button,
   Callout,
+  Field,
   Heading,
   IconButton,
   Input,
@@ -15,6 +17,7 @@ import {
   Textarea
 } from 'orca'
 import {
+  clearCreateWorkitemDraft,
   closeCreateWorkitem,
   createAssigneeFilterAtom,
   createAssigneeIdAtom,
@@ -29,13 +32,17 @@ import {
   currentUserAtom,
   loadOrgMembers,
   mergeAssigneeOptions,
+  normalizePrefs,
   orgMembersAtom,
   orgMembersLoadingAtom,
+  prefsAtom,
+  projectsAtom,
   setCreateCategory,
   submitCreateWorkitem,
   workitemsAtom
 } from '../panel-state'
 import { CATEGORY_LABELS, type WorkitemCategory } from '../protocol'
+import { SubViewHeader } from './shared'
 
 const EMPTY_VALUE = '__empty__'
 
@@ -46,6 +53,8 @@ const CATEGORY_OPTIONS: readonly { value: WorkitemCategory; label: string }[] = 
 ]
 
 export function CreateWorkitemView() {
+  const prefs = normalizePrefs(read(prefsAtom))
+  const projects = read(projectsAtom)
   const category = read(createCategoryAtom)
   const types = read(createTypesAtom)
   const typesLoading = read(createTypesLoadingAtom)
@@ -60,6 +69,13 @@ export function CreateWorkitemView() {
   const orgMembers = read(orgMembersAtom)
   const membersLoading = read(orgMembersLoadingAtom)
   const workitems = read(workitemsAtom)
+
+  const currentProject = projects.find((p) => p.id === prefs.projectId)
+  const projectLabel = currentProject
+    ? `${currentProject.customCode ? `[${currentProject.customCode}] ` : ''}${currentProject.name}`
+    : prefs.projectId
+
+  const hasDraft = Boolean(subject.trim() || description.trim())
 
   const typeOptions =
     types.length > 0
@@ -109,13 +125,30 @@ export function CreateWorkitemView() {
 
   return (
     <Stack gap="md">
-      <Row justify="between" align="center" gap="xs">
-        <Button size="sm" variant="ghost" onPress={closeCreateWorkitem}>
-          ← 取消
-        </Button>
-      </Row>
+      <SubViewHeader
+        backLabel="← 取消"
+        onBack={closeCreateWorkitem}
+      />
 
-      <Heading level={2}>新建工作项</Heading>
+      <Stack gap="xs">
+        <Heading level={2}>新建工作项</Heading>
+        {projectLabel ? (
+          <Row gap="xs" align="center" wrap>
+            <Badge tone="neutral">{`所属项目：${projectLabel}`}</Badge>
+          </Row>
+        ) : null}
+      </Stack>
+
+      {hasDraft ? (
+        <Row justify="between" align="center" gap="xs">
+          <Text size="xs" muted>
+            已暂存当前会话草稿，取消返回后不会丢失。
+          </Text>
+          <Button size="xs" variant="ghost" disabled={submitting} onPress={clearCreateWorkitemDraft}>
+            清空草稿
+          </Button>
+        </Row>
+      ) : null}
 
       {errorMsg ? (
         <Callout tone="danger" title="创建失败" icon="error">
@@ -123,34 +156,47 @@ export function CreateWorkitemView() {
         </Callout>
       ) : null}
 
-      <Select
-        label="分类"
-        value={category}
-        options={CATEGORY_OPTIONS}
-        disabled={submitting}
-        onChange={(val) => setCreateCategory(val as WorkitemCategory)}
-      />
-
-      <Select
-        label="工作项类型"
-        value={effectiveTypeValue}
-        options={typeOptions}
-        disabled={submitting || types.length === 0}
-        onChange={(val) => {
-          if (val !== EMPTY_VALUE) set(createTypeIdAtom, val)
-        }}
-      />
-
-      <Stack gap="xs">
+      <Field label="分类" required>
         <Select
-          label="负责人"
-          value={effectiveAssigneeValue}
-          options={assigneeOptions}
-          disabled={submitting || allAssignees.length === 0}
+          label="分类"
+          labelHidden
+          value={category}
+          options={CATEGORY_OPTIONS}
+          disabled={submitting}
           onChange={(val) => {
-            if (val !== EMPTY_VALUE) set(createAssigneeIdAtom, val)
+            setCreateCategory(val as WorkitemCategory)
+            if (errorMsg) set(createErrorAtom, null)
           }}
         />
+      </Field>
+
+      <Field label="工作项类型" required>
+        <Select
+          label="工作项类型"
+          labelHidden
+          value={effectiveTypeValue}
+          options={typeOptions}
+          disabled={submitting || types.length === 0}
+          onChange={(val) => {
+            if (val !== EMPTY_VALUE) set(createTypeIdAtom, val)
+            if (errorMsg) set(createErrorAtom, null)
+          }}
+        />
+      </Field>
+
+      <Stack gap="xs">
+        <Field label="负责人">
+          <Select
+            label="负责人"
+            labelHidden
+            value={effectiveAssigneeValue}
+            options={assigneeOptions}
+            disabled={submitting || allAssignees.length === 0}
+            onChange={(val) => {
+              if (val !== EMPTY_VALUE) set(createAssigneeIdAtom, val)
+            }}
+          />
+        </Field>
         <Row gap="xs" align="center">
           <Box grow>
             <Input
@@ -178,30 +224,42 @@ export function CreateWorkitemView() {
         </Row>
       </Stack>
 
-      <Input
-        label="标题"
-        placeholder="输入工作项标题…"
-        value={subject}
-        disabled={submitting}
-        onChange={(val) => set(createSubjectDraftAtom, val)}
-        onSubmit={() => {
-          if (canSubmit) void submitCreateWorkitem()
-        }}
-      />
+      <Field label="标题" required>
+        <Input
+          label="标题"
+          labelHidden
+          placeholder="输入工作项标题…"
+          value={subject}
+          disabled={submitting}
+          onChange={(val) => {
+            set(createSubjectDraftAtom, val)
+            if (errorMsg) set(createErrorAtom, null)
+          }}
+          onSubmit={() => {
+            if (canSubmit) void submitCreateWorkitem()
+          }}
+        />
+      </Field>
 
-      <Textarea
-        label="描述（Markdown，可选）"
-        placeholder="补充背景、验收标准或复现步骤…"
-        rows={6}
-        value={description}
-        disabled={submitting}
-        onChange={(val) => set(createDescDraftAtom, val)}
-      />
+      <Field label="描述（Markdown，可选）">
+        <Textarea
+          label="描述（Markdown，可选）"
+          labelHidden
+          placeholder="补充背景、验收标准或复现步骤…"
+          rows={6}
+          value={description}
+          disabled={submitting}
+          onChange={(val) => {
+            set(createDescDraftAtom, val)
+            if (errorMsg) set(createErrorAtom, null)
+          }}
+        />
+      </Field>
 
       <Text size="xs" muted>
         {user
-          ? `默认负责人为当前用户（${user.name}），可从下拉列表切换或按姓名搜索组织成员；取消关闭会暂存当前会话草稿。`
-          : '取消关闭会暂存当前会话的标题和描述草稿。'}
+          ? `默认负责人为当前用户（${user.name}），可从下拉列表切换或按姓名搜索组织成员。`
+          : '可从下拉列表切换或按姓名搜索组织成员。'}
       </Text>
 
       <Row gap="sm" align="center">

@@ -21,18 +21,18 @@ import {
   type TableRow
 } from 'orca'
 import {
-  copyFeedbackAtom,
+  clearAllFilters,
   copySerialNumber,
   getStatusTone,
   goToPage,
   groupWorkitemsByStatus,
   listErrorAtom,
   listLoadingAtom,
+  loadProjects,
   loadWorkitems,
   normalizePrefs,
   openDetail,
   openLinkedWorkspace,
-  openReauth,
   openWorkspaceComposer,
   pageAtom,
   paginationAtom,
@@ -40,13 +40,13 @@ import {
   projectsAtom,
   projectsErrorAtom,
   projectsLoadingAtom,
-  loadProjects,
   selectedTableKeysAtom,
   setSort,
   workitemsAtom,
   workspaceLinksAtom
 } from '../panel-state'
 import { ALL_COLUMNS, type ColumnKey, type LinkedWorkspace, type WorkItemSummary } from '../protocol'
+import { ErrorCallout, LoadingBar, PaginationBar } from './shared'
 
 function WorkItemCard({
   item,
@@ -68,19 +68,27 @@ function WorkItemCard({
   const showCreator = visible.has('creator')
   const showType = visible.has('workitemType')
 
+  const metaParts: string[] = []
+  if (showAssignee) metaParts.push(item.assignedToName ?? '未分配')
+  if (showCreator) metaParts.push(`创建: ${item.creatorName ?? '-'}`)
+  if (showSprint && item.sprintName) metaParts.push(item.sprintName)
+  if (showVersions && item.versions.length > 0) metaParts.push(item.versions.join(', '))
+  const hasModified =
+    showModified && typeof item.gmtModified === 'number' && Number.isFinite(item.gmtModified)
+
   return (
-    <Box key={item.id} border radius="sm" padding="sm" background="card" gap="xs">
+    <Box key={item.id} border radius="md" padding="sm" background="card" gap="xs">
       <Row justify="between" align="center" gap="xs">
         <Row gap="xs" align="center" wrap>
           {showSerial ? <Code>{item.serialNumber}</Code> : null}
           {showStatus ? <Badge tone={getStatusTone(item.statusName)}>{item.statusName}</Badge> : null}
           {showType && item.workitemTypeName ? <Badge tone="neutral">{item.workitemTypeName}</Badge> : null}
-          {linked.length > 0 ? <Badge tone="accent">{`工作区 ${linked.length}`}</Badge> : null}
         </Row>
         <Row gap="xs" align="center">
           <IconButton
             icon="branch"
             label={`创建工作区 ${item.serialNumber}`}
+            tooltip="创建或关联工作区"
             variant="ghost"
             size="xs"
             onPress={() => openWorkspaceComposer(item)}
@@ -88,6 +96,7 @@ function WorkItemCard({
           <IconButton
             icon="copy"
             label={`复制编号 ${item.serialNumber}`}
+            tooltip="复制工作项编号"
             variant="ghost"
             size="xs"
             onPress={() => void copySerialNumber(item.serialNumber)}
@@ -95,48 +104,39 @@ function WorkItemCard({
         </Row>
       </Row>
 
-      {showSubject ? (
-        <Link onPress={() => void openDetail(item.id)}>{item.subject}</Link>
-      ) : (
-        <Link onPress={() => void openDetail(item.id)}>{item.serialNumber}</Link>
-      )}
-
-      <Row gap="sm" align="center" wrap>
-        {showAssignee ? (
-          <Text size="xs" muted>
-            负责人：{item.assignedToName ?? '未分配'}
-          </Text>
-        ) : null}
-        {showCreator ? (
-          <Text size="xs" muted>
-            创建人：{item.creatorName ?? '-'}
-          </Text>
-        ) : null}
-        {showModified && typeof item.gmtModified === 'number' && Number.isFinite(item.gmtModified) ? (
-          <Text size="xs" muted>
-            更新于 <RelativeTime at={item.gmtModified} format="short" muted />
-          </Text>
-        ) : null}
-        {showSprint && item.sprintName ? (
-          <Text size="xs" muted>
-            迭代：{item.sprintName}
-          </Text>
-        ) : null}
-        {showVersions && item.versions.length > 0 ? (
-          <Text size="xs" muted>
-            版本：{item.versions.join(', ')}
-          </Text>
-        ) : null}
-        {showLabels && item.labels.length > 0 ? (
-          <Row gap="xs" wrap>
-            {item.labels.map((label) => (
-              <Badge key={label.id} tone="neutral">
-                {label.name}
-              </Badge>
-            ))}
-          </Row>
-        ) : null}
+      <Row align="start">
+        <Link onPress={() => void openDetail(item.id)}>
+          {showSubject ? item.subject : item.serialNumber}
+        </Link>
       </Row>
+
+      {metaParts.length > 0 || hasModified ? (
+        <Row justify="between" align="center" gap="xs">
+          <Box grow>
+            {metaParts.length > 0 ? (
+              <Text size="xs" muted truncate>
+                {metaParts.join(' · ')}
+              </Text>
+            ) : null}
+          </Box>
+          {hasModified ? (
+            <Text size="xs" muted>
+              <RelativeTime at={item.gmtModified!} format="short" muted />
+            </Text>
+          ) : null}
+        </Row>
+      ) : null}
+
+      {showLabels && item.labels.length > 0 ? (
+        <Row gap="xs" wrap align="center">
+          {item.labels.map((label) => (
+            <Badge key={label.id} tone="neutral">
+              {label.name}
+            </Badge>
+          ))}
+        </Row>
+      ) : null}
+
       {linked.length > 0 ? (
         <Row gap="xs" align="center" wrap>
           <Button
@@ -147,6 +147,15 @@ function WorkItemCard({
           >
             {`打开工作区: ${linked[0].name}`}
           </Button>
+          {linked.length > 1 ? <Badge tone="accent">{`+${linked.length - 1}`}</Badge> : null}
+          <IconButton
+            icon="bot"
+            label={`在工作区启动 Agent ${item.serialNumber}`}
+            tooltip="在关联工作区启动 Agent"
+            variant="ghost"
+            size="xs"
+            onPress={() => openWorkspaceComposer(item, 'launch', linked[0].workspaceId)}
+          />
         </Row>
       ) : null}
     </Box>
@@ -190,7 +199,6 @@ export function WorkItemListView() {
   const currentPage = read(pageAtom)
   const loading = read(listLoadingAtom)
   const error = read(listErrorAtom)
-  const feedback = read(copyFeedbackAtom)
   const selectedKeys = read(selectedTableKeysAtom)
   const workspaceLinks = read(workspaceLinksAtom)
 
@@ -198,6 +206,12 @@ export function WorkItemListView() {
   const displayedItems = prefs.onlyWithWorkspace
     ? items.filter((item) => (workspaceLinks[item.id]?.length ?? 0) > 0)
     : items
+  const hasActiveFilters =
+    prefs.preset !== 'all' ||
+    Boolean(prefs.sprintId) ||
+    prefs.statusIds.length > 0 ||
+    prefs.search.length > 0 ||
+    prefs.onlyWithWorkspace
 
   if (projectsLoading && projects.length === 0) {
     return (
@@ -210,21 +224,11 @@ export function WorkItemListView() {
 
   if (projectsError && projects.length === 0) {
     return (
-      <Callout tone="danger" title="加载项目列表失败" icon="error">
-        <Stack gap="xs">
-          <Text size="sm">{projectsError.message}</Text>
-          <Row gap="xs">
-            <Button size="sm" variant="outline" onPress={() => void loadProjects()}>
-              重试
-            </Button>
-            {projectsError.code === 'unauthorized' ? (
-              <Button size="sm" variant="solid" tone="accent" onPress={openReauth}>
-                重新填写令牌
-              </Button>
-            ) : null}
-          </Row>
-        </Stack>
-      </Callout>
+      <ErrorCallout
+        title="加载项目列表失败"
+        error={projectsError}
+        onRetry={() => void loadProjects()}
+      />
     )
   }
 
@@ -255,43 +259,27 @@ export function WorkItemListView() {
   })
 
   const selectedItem =
-    selectedKeys.length > 0 ? displayedItems.find((i) => i.id === selectedKeys[0]) ?? null : null
+    selectedKeys.length > 0 ? (displayedItems.find((i) => i.id === selectedKeys[0]) ?? null) : null
   const selectedLinks = selectedItem ? (workspaceLinks[selectedItem.id] ?? []) : []
 
   const groups = prefs.viewMode === 'grouped' ? groupWorkitemsByStatus(displayedItems) : []
 
-  const totalText =
-    typeof pagination.total === 'number'
-      ? `第 ${pagination.page}${pagination.totalPages ? ` / ${pagination.totalPages}` : ''} 页 · 共 ${pagination.total} 条`
-      : `第 ${pagination.page} 页`
-
   return (
     <Stack gap="sm">
-      {feedback ? (
-        <Callout
-          tone={feedback.kind === 'success' ? 'success' : 'danger'}
-          icon={feedback.kind === 'success' ? 'check' : 'error'}
-        >
-          {feedback.text}
-        </Callout>
+      {error ? (
+        <ErrorCallout
+          title="加载失败"
+          error={error}
+          onRetry={() => void loadWorkitems(currentPage)}
+        />
       ) : null}
 
-      {error ? (
-        <Callout tone="danger" title="加载失败" icon="error">
-          <Stack gap="xs">
-            <Text size="sm">{error.message}</Text>
-            <Row gap="xs">
-              <Button size="sm" variant="outline" onPress={() => void loadWorkitems(currentPage)}>
-                重试
-              </Button>
-              {error.code === 'unauthorized' ? (
-                <Button size="sm" variant="solid" tone="accent" onPress={openReauth}>
-                  重新填写令牌
-                </Button>
-              ) : null}
-            </Row>
-          </Stack>
-        </Callout>
+      {loading && items.length > 0 ? <LoadingBar label="正在更新工作项列表" /> : null}
+
+      {prefs.onlyWithWorkspace && items.length > 0 ? (
+        <Text size="xs" muted>
+          {`当前页已筛选出 ${displayedItems.length} / ${items.length} 条已关联工作区`}
+        </Text>
       ) : null}
 
       {loading && items.length === 0 ? (
@@ -312,10 +300,16 @@ export function WorkItemListView() {
           }
           description={
             prefs.onlyWithWorkspace && items.length > 0
-              ? '可翻页查看，或关闭「已关联工作区」筛选。'
-              : '请尝试调整类型页签、预设、状态筛选或标题搜索词。'
+              ? '可翻页查看，或关闭「已关联」筛选。'
+              : '请尝试调整类型、预设、迭代、状态筛选或标题搜索词。'
           }
-        />
+        >
+          {hasActiveFilters ? (
+            <Button size="xs" variant="outline" onPress={clearAllFilters}>
+              清空筛选条件
+            </Button>
+          ) : null}
+        </EmptyState>
       ) : null}
 
       {displayedItems.length > 0 && prefs.viewMode === 'list' ? (
@@ -352,44 +346,50 @@ export function WorkItemListView() {
             onRowAction={({ key }) => void openDetail(key)}
           />
           {selectedItem ? (
-            <Row justify="between" align="center" gap="xs">
-              <Text size="xs" muted truncate>
-                已选：{selectedItem.serialNumber}
-              </Text>
-              <Row gap="xs" wrap>
-                {selectedLinks.length > 0 ? (
+            <Box border radius="md" padding="xs" background="muted">
+              <Row justify="between" align="center" gap="xs" wrap>
+                <Text size="xs" muted truncate>
+                  {`已选：${selectedItem.serialNumber}`}
+                </Text>
+                <Row gap="xs" wrap>
+                  {selectedLinks.length > 0 ? (
+                    <Button
+                      size="xs"
+                      variant="solid"
+                      tone="accent"
+                      icon="branch"
+                      onPress={() => void openLinkedWorkspace(selectedLinks[0].workspaceId)}
+                    >
+                      打开工作区
+                    </Button>
+                  ) : null}
                   <Button
                     size="xs"
-                    variant="solid"
-                    tone="accent"
+                    variant="outline"
                     icon="branch"
-                    onPress={() => void openLinkedWorkspace(selectedLinks[0].workspaceId)}
+                    onPress={() => openWorkspaceComposer(selectedItem)}
                   >
-                    打开工作区
+                    创建工作区
                   </Button>
-                ) : null}
-                <Button
-                  size="xs"
-                  variant="outline"
-                  icon="branch"
-                  onPress={() => openWorkspaceComposer(selectedItem)}
-                >
-                  创建工作区
-                </Button>
-                <Button size="xs" variant="outline" onPress={() => void openDetail(selectedItem.id)}>
-                  查看详情
-                </Button>
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  icon="copy"
-                  onPress={() => void copySerialNumber(selectedItem.serialNumber)}
-                >
-                  复制编号
-                </Button>
+                  <Button size="xs" variant="outline" onPress={() => void openDetail(selectedItem.id)}>
+                    查看详情
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    icon="copy"
+                    onPress={() => void copySerialNumber(selectedItem.serialNumber)}
+                  >
+                    复制编号
+                  </Button>
+                </Row>
               </Row>
-            </Row>
-          ) : null}
+            </Box>
+          ) : (
+            <Text size="xs" muted>
+              单击选中行进行操作，双击或回车查看详情
+            </Text>
+          )}
         </Stack>
       ) : null}
 
@@ -423,27 +423,12 @@ export function WorkItemListView() {
       ) : null}
 
       {items.length > 0 || pagination.page > 1 ? (
-        <Row justify="between" align="center" gap="xs">
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={loading || pagination.page <= 1}
-            onPress={() => goToPage(pagination.page - 1)}
-          >
-            上一页
-          </Button>
-          <Text size="xs" muted>
-            {totalText}
-          </Text>
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={loading || !pagination.hasNextPage}
-            onPress={() => goToPage(pagination.nextPage ?? pagination.page + 1)}
-          >
-            下一页
-          </Button>
-        </Row>
+        <PaginationBar
+          pagination={pagination}
+          loading={loading}
+          unit="条"
+          onPageChange={goToPage}
+        />
       ) : null}
     </Stack>
   )

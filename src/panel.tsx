@@ -1,8 +1,10 @@
 // Orca declarative components panel entry for Yunxiao (Alibaba Cloud DevOps).
 import {
+  Box,
   Button,
   Heading,
   IconButton,
+  on,
   read,
   Row,
   set,
@@ -11,11 +13,13 @@ import {
   Tab,
   Tabs,
   Text,
-  type PanelContext
+  type PanelContext,
+  type ReadonlyAtom
 } from 'orca'
 import {
   activeCrKeyAtom,
   clearCodeupState,
+  codeupFocusedBranchAtom,
   codeupListLoadingAtom,
   createCrOpenAtom,
   ensureCodeupLoaded,
@@ -31,6 +35,7 @@ import { CreateWorkitemView } from './components/CreateWorkitemView'
 import { FilterToolbar } from './components/FilterToolbar'
 import { FlowView } from './components/FlowView'
 import { PipelineRunDetailView } from './components/PipelineRunDetailView'
+import { ConfirmBar, FeedbackBanner } from './components/shared'
 import { WorkItemDetailView } from './components/WorkItemDetailView'
 import { WorkItemListView } from './components/WorkItemListView'
 import { WorkspaceComposerView } from './components/WorkspaceComposerView'
@@ -38,42 +43,44 @@ import {
   activeRunKeyAtom,
   clearFlowState,
   ensureFlowLoaded,
+  flowFocusedBranchAtom,
+  flowPipelinesAtom,
   flowPipelinesLoadingAtom,
   flowRunsLoadingAtom,
+  flowTriggerOpenAtom,
   refreshFlow,
-  resetFlowLifecycle
+  resetFlowLifecycle,
+  setFlowPanelVisible
 } from './flow-state'
 import {
+  accountMenuOpenAtom,
   activeWorkitemIdAtom,
   bootingAtom,
   bootstrap,
   configuredAtom,
+  confirmDisconnectAtom,
   createFormOpenAtom,
   currentUserAtom,
   disconnect,
   disposeRuntimeLifecycle,
+  handleWorkspaceChangedEvent,
   listLoadingAtom,
   needsReauthAtom,
   normalizePrefs,
   openCreateWorkitem,
+  openReauth,
+  orgIdInputAtom,
   prefsAtom,
   refreshList,
+  refreshOrcaState,
   resetRuntimeLifecycle,
-  selectCategory,
   setActiveModule,
-  showColumnPickerAtom,
   subscribeSettingsChanges,
   workspaceComposerTargetAtom
 } from './panel-state'
-import {
-  CATEGORY_LABELS,
-  MODULE_LABELS,
-  type PanelModule,
-  type WorkitemCategory
-} from './protocol'
+import { MODULE_LABELS, type PanelModule } from './protocol'
 
-const CATEGORIES: readonly WorkitemCategory[] = ['Req', 'Task', 'Bug']
-const MODULES: readonly PanelModule[] = ['workitems', 'pr', 'pipelines']
+let panelVisibleAtom: ReadonlyAtom<boolean> | null = null
 
 function switchModule(mod: PanelModule): void {
   setActiveModule(mod)
@@ -94,14 +101,38 @@ export function setup(ctx: PanelContext): () => void {
   resetRuntimeLifecycle()
   resetCodeupLifecycle()
   resetFlowLifecycle()
+  panelVisibleAtom = ctx.visible
+  setFlowPanelVisible(read(ctx.visible))
   subscribeSettingsChanges(ctx)
+
+  ctx.subscriptions.push(
+    on('workspace.changed', ({ context }) => {
+      if (ctx.signal.aborted) return
+      handleWorkspaceChangedEvent(context)
+      const branch = context?.branch?.trim() || null
+      if (branch) {
+        set(codeupFocusedBranchAtom, branch)
+        set(flowFocusedBranchAtom, branch)
+      }
+    }),
+    on('workspace.created', () => {
+      if (!ctx.signal.aborted && read(configuredAtom)) void refreshOrcaState()
+    }),
+    on('workspace.removed', () => {
+      if (!ctx.signal.aborted && read(configuredAtom)) void refreshOrcaState()
+    })
+  )
+
   void bootstrap(ctx).then(() => {
     if (ctx.signal.aborted || !read(configuredAtom)) return
     const mod = normalizePrefs(read(prefsAtom)).activeModule
     if (mod === 'pr') void ensureCodeupLoaded()
     else if (mod === 'pipelines') void ensureFlowLoaded()
   })
+
   return () => {
+    panelVisibleAtom = null
+    setFlowPanelVisible(false)
     disposeRuntimeLifecycle()
     resetCodeupLifecycle()
     resetFlowLifecycle()
@@ -109,6 +140,10 @@ export function setup(ctx: PanelContext): () => void {
 }
 
 export default function Panel() {
+  if (panelVisibleAtom) {
+    setFlowPanelVisible(read(panelVisibleAtom))
+  }
+
   const booting = read(bootingAtom)
   const configured = read(configuredAtom)
   const needsReauth = read(needsReauthAtom)
@@ -119,11 +154,15 @@ export default function Panel() {
   const createFormOpen = read(createFormOpenAtom)
   const createCrOpen = read(createCrOpenAtom)
   const user = read(currentUserAtom)
+  const orgId = read(orgIdInputAtom)
   const prefs = normalizePrefs(read(prefsAtom))
   const listLoading = read(listLoadingAtom)
   const codeupLoading = read(codeupListLoadingAtom)
+  const flowPipelines = read(flowPipelinesAtom)
   const flowLoading = read(flowPipelinesLoadingAtom) || read(flowRunsLoadingAtom)
-  const showColumns = read(showColumnPickerAtom)
+  const flowTriggerOpen = read(flowTriggerOpenAtom)
+  const accountMenuOpen = read(accountMenuOpenAtom)
+  const confirmDisconnect = read(confirmDisconnectAtom)
 
   if (booting) {
     return (
@@ -139,27 +178,57 @@ export default function Panel() {
   }
 
   if (composerTarget) {
-    return <WorkspaceComposerView />
+    return (
+      <Stack gap="sm">
+        <FeedbackBanner />
+        <WorkspaceComposerView />
+      </Stack>
+    )
   }
 
   if (createFormOpen) {
-    return <CreateWorkitemView />
+    return (
+      <Stack gap="sm">
+        <FeedbackBanner />
+        <CreateWorkitemView />
+      </Stack>
+    )
   }
 
   if (createCrOpen) {
-    return <CreateChangeRequestView />
+    return (
+      <Stack gap="sm">
+        <FeedbackBanner />
+        <CreateChangeRequestView />
+      </Stack>
+    )
   }
 
   if (prefs.activeModule === 'workitems' && activeWorkitemId) {
-    return <WorkItemDetailView />
+    return (
+      <Stack gap="sm">
+        <FeedbackBanner />
+        <WorkItemDetailView />
+      </Stack>
+    )
   }
 
   if (prefs.activeModule === 'pr' && activeCrKey) {
-    return <ChangeRequestDetailView />
+    return (
+      <Stack gap="sm">
+        <FeedbackBanner />
+        <ChangeRequestDetailView />
+      </Stack>
+    )
   }
 
   if (prefs.activeModule === 'pipelines' && activeRunKey) {
-    return <PipelineRunDetailView />
+    return (
+      <Stack gap="sm">
+        <FeedbackBanner />
+        <PipelineRunDetailView />
+      </Stack>
+    )
   }
 
   const refreshBusy =
@@ -192,6 +261,7 @@ export default function Panel() {
               size="xs"
               variant="outline"
               icon="add"
+              tooltip="新建工作项"
               disabled={!prefs.projectId}
               onPress={openCreateWorkitem}
             >
@@ -203,70 +273,119 @@ export default function Panel() {
               size="xs"
               variant="outline"
               icon="add"
+              tooltip="新建合并请求"
               onPress={openCreateChangeRequest}
             >
               新建 PR
             </Button>
           ) : null}
+          {prefs.activeModule === 'pipelines' ? (
+            <Button
+              size="xs"
+              variant={flowTriggerOpen ? 'solid' : 'outline'}
+              tone={flowTriggerOpen ? 'accent' : 'neutral'}
+              icon="play"
+              tooltip="手动触发流水线"
+              disabled={flowPipelines.length === 0}
+              onPress={() => set(flowTriggerOpenAtom, !flowTriggerOpen)}
+            >
+              触发
+            </Button>
+          ) : null}
           <IconButton
             icon="refresh"
             label="刷新列表"
+            tooltip="刷新当前视图"
             variant="ghost"
             size="sm"
             disabled={refreshBusy}
             onPress={onRefresh}
           />
-          {prefs.activeModule === 'workitems' ? (
-            <IconButton
-              icon="settings"
-              label="列显示设置"
-              variant={showColumns ? 'outline' : 'ghost'}
-              size="sm"
-              onPress={() => set(showColumnPickerAtom, !showColumns)}
-            />
-          ) : null}
-          <Button size="xs" variant="ghost" onPress={() => void handleDisconnect()}>
-            断开连接
-          </Button>
+          <IconButton
+            icon="more"
+            label="连接与账号"
+            tooltip="查看连接信息、更换令牌或断开连接"
+            variant={accountMenuOpen ? 'outline' : 'ghost'}
+            size="sm"
+            onPress={() => {
+              const next = !accountMenuOpen
+              set(accountMenuOpenAtom, next)
+              set(confirmDisconnectAtom, false)
+            }}
+          />
         </Row>
       </Row>
 
-      <Row gap="xs" wrap align="center">
-        {MODULES.map((mod) => (
-          <Button
-            key={mod}
-            size="xs"
-            variant={prefs.activeModule === mod ? 'solid' : 'outline'}
-            tone={prefs.activeModule === mod ? 'accent' : 'neutral'}
-            onPress={() => switchModule(mod)}
-          >
-            {MODULE_LABELS[mod]}
-          </Button>
-        ))}
-      </Row>
-
-      {prefs.activeModule === 'workitems' ? (
-        <Tabs
-          label="工作项类型"
-          value={prefs.category}
-          onChange={(value) => selectCategory(value as WorkitemCategory)}
-        >
-          {CATEGORIES.map((category) => (
-            <Tab key={category} value={category} label={CATEGORY_LABELS[category]}>
-              {prefs.category === category ? (
-                <Stack gap="sm">
-                  <FilterToolbar />
-                  <WorkItemListView />
-                </Stack>
+      {accountMenuOpen ? (
+        <Box border radius="md" padding="sm" background="muted" gap="xs">
+          <Row justify="between" align="center" gap="xs">
+            <Stack gap="none">
+              <Text size="xs" weight="semibold">
+                {user ? user.name : '已连接云效'}
+              </Text>
+              {orgId ? (
+                <Text size="xs" muted truncate>
+                  {`组织 ID：${orgId}`}
+                </Text>
               ) : null}
-            </Tab>
-          ))}
-        </Tabs>
+            </Stack>
+            <IconButton
+              icon="close"
+              label="关闭账号面板"
+              variant="ghost"
+              size="xs"
+              onPress={() => {
+                set(accountMenuOpenAtom, false)
+                set(confirmDisconnectAtom, false)
+              }}
+            />
+          </Row>
+          {confirmDisconnect ? (
+            <ConfirmBar
+              title="确认断开云效连接？"
+              description="将清除本地加密令牌，保留组织 ID 与筛选偏好。"
+              confirmLabel="确认断开"
+              onConfirm={() => void handleDisconnect()}
+              onCancel={() => set(confirmDisconnectAtom, false)}
+            />
+          ) : (
+            <Row gap="xs" wrap align="center">
+              <Button size="xs" variant="outline" onPress={openReauth}>
+                更换令牌
+              </Button>
+              <Button
+                size="xs"
+                variant="outline"
+                tone="danger"
+                onPress={() => set(confirmDisconnectAtom, true)}
+              >
+                断开连接
+              </Button>
+            </Row>
+          )}
+        </Box>
       ) : null}
 
-      {prefs.activeModule === 'pr' ? <CodeupView /> : null}
+      <FeedbackBanner />
 
-      {prefs.activeModule === 'pipelines' ? <FlowView /> : null}
+      <Tabs
+        label="云效模块"
+        value={prefs.activeModule}
+        onChange={(value) => switchModule(value as PanelModule)}
+      >
+        <Tab value="workitems" label={MODULE_LABELS.workitems} icon="layers">
+          <Stack gap="sm">
+            <FilterToolbar />
+            <WorkItemListView />
+          </Stack>
+        </Tab>
+        <Tab value="pr" label={MODULE_LABELS.pr} icon="branch">
+          <CodeupView />
+        </Tab>
+        <Tab value="pipelines" label={MODULE_LABELS.pipelines} icon="rocket">
+          <FlowView />
+        </Tab>
+      </Tabs>
     </Stack>
   )
 }

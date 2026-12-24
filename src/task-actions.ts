@@ -20,8 +20,47 @@ export type WorkspaceComposerTarget = {
   suggestedBranch: string
   initialPrompt: string
   initialMode: WorkspaceComposerMode
+  initialWorkspaceId?: string
   linkableWorkitemId?: string
   enrichWorkitemId?: string
+}
+
+export function validateBranchName(name: string): string | null {
+  const trimmed = name.trim()
+  if (!trimmed) return null
+  if (trimmed.length > 120) return '分支名长度不能超过 120 个字符。'
+  if (/[\s\x00-\x1F\x7F]/.test(trimmed)) return '分支名不能包含空白或控制字符。'
+  if (/\.\.|@\{|[~^:?*[\\]/.test(trimmed)) return '分支名包含非法字符（如 .. @{ ~ ^ : ? * [ \\）。'
+  if (/^[-./]/.test(trimmed)) return '分支名不能以 -、. 或 / 开头。'
+  if (/[./]$/.test(trimmed) || trimmed.endsWith('.lock')) return '分支名不能以 .、/ 或 .lock 结尾。'
+  if (trimmed.includes('//')) return '分支名不能包含连续的 //。'
+  return null
+}
+
+export function computeDiffStats(diff: string): { additions: number; deletions: number } {
+  if (!diff) return { additions: 0, deletions: 0 }
+  let additions = 0
+  let deletions = 0
+  for (const line of diff.split(/\r?\n/)) {
+    if (line.startsWith('+') && !line.startsWith('+++')) additions += 1
+    else if (line.startsWith('-') && !line.startsWith('---')) deletions += 1
+  }
+  return { additions, deletions }
+}
+
+export function isSafeExternalUrl(url: string | null | undefined): string | null {
+  if (typeof url !== 'string') return null
+  const trimmed = url.trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.href
+    }
+    return null
+  } catch {
+    return null
+  }
 }
 
 function isDetail(item: WorkItemSummary | WorkItemDetail): item is WorkItemDetail {

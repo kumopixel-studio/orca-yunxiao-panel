@@ -161,7 +161,7 @@ describe('worker', () => {
     await worker.deactivate()
   })
 
-  test('copyText delegates to clipboard writer', async () => {
+  test('copyText delegates to clipboard writer and allows large logs up to 128KB', async () => {
     let copied = ''
     const worker = await mountWorker(
       {
@@ -177,6 +177,20 @@ describe('worker', () => {
     const res = await worker.request('yunxiao.copyText', { text: 'CORE-101' })
     assert.deepEqual(res, { ok: true })
     assert.equal(copied, 'CORE-101')
+
+    const largeLog = 'L'.repeat(20000)
+    const logRes = await worker.request('yunxiao.copyText', { text: largeLog })
+    assert.deepEqual(logRes, { ok: true })
+    assert.equal(copied.length, 20000)
+
+    const emptyRes = await worker.request('yunxiao.copyText', { text: '   ' })
+    assert.equal(emptyRes.ok, false)
+    if (!emptyRes.ok) assert.equal(emptyRes.message, '没有可复制的内容。')
+
+    const tooLongRes = await worker.request('yunxiao.copyText', { text: 'X'.repeat(128 * 1024 + 1) })
+    assert.equal(tooLongRes.ok, false)
+    if (!tooLongRes.ok) assert.equal(tooLongRes.message, '内容过长，无法复制到剪贴板。')
+
     assert.deepEqual(worker.refusals, [])
     await worker.deactivate()
   })
@@ -514,6 +528,91 @@ describe('worker', () => {
     })
     assert.equal(launchRes.ok, true)
     assert.deepEqual(host.data().storage[STORAGE_WORKSPACE_LINKS_KEY], undefined)
+    assert.ok(!worker.logs.join('\n').includes(TOKEN))
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
+  })
+
+  test('aggregates Flow runs across all pipelines with sorting, pagination, and partial 403 isolation', async () => {
+    const host = mockHost({
+      settings: { organizationId: 'org-1', pageSize: 20 },
+      secrets: { [SECRET_TOKEN_KEY]: TOKEN },
+      storage: { [STORAGE_USER_KEY]: { id: 'u-1', name: '张伟' } }
+    })
+    const worker = await mountWorker(
+      {
+        default: createActivate({
+          fetchFn: async (url) => {
+            const u = String(url)
+            if (u.includes('/pipelines?')) {
+              return jsonResponse([
+                { id: 'p-1', name: '核心 CI' },
+                { id: 'p-2', name: '灰度发布' },
+                { id: 'p-3', name: '受限流水线' }
+              ])
+            }
+            if (u.includes('/pipelines/p-1/runs')) {
+              return jsonResponse([
+                { pipelineRunId: '101', pipelineId: 'p-1', status: 'SUCCESS', startTime: 2000 },
+                { pipelineRunId: '102', pipelineId: 'p-1', status: 'FAIL', startTime: 4000 }
+              ])
+            }
+            if (u.includes('/pipelines/p-2/runs')) {
+              return jsonResponse([
+                { pipelineRunId: '201', pipelineId: 'p-2', status: 'RUNNING', startTime: 3000 }
+              ])
+            }
+            if (u.includes('/pipelines/p-3/runs')) {
+              return jsonResponse({ errorMessage: `denied ${TOKEN}` }, { status: 403 })
+            }
+            return jsonResponse({})
+          }
+        })
+      },
+      { host }
+    )
+
+    // Populate pipelineNameCache via listPipelines (no page -> listAllPipelines).
+    const pipes = await worker.request('flow.listPipelines', {})
+    assert.equal(pipes.ok, true)
+
+    const page1 = await worker.request('flow.listPipelineRuns', {
+      pipelineId: null,
+      status: 'all',
+      page: 1,
+      perPage: 2
+    })
+    assert.equal(page1.ok, true)
+    if (page1.ok) {
+      assert.deepEqual(
+        page1.data.items.map((r) => `${r.pipelineId}:${r.runId}:${r.pipelineName}`),
+        ['p-1:102:核心 CI', 'p-2:201:灰度发布']
+      )
+      assert.equal(page1.data.pagination.total, 3)
+      assert.equal(page1.data.pagination.totalPages, 2)
+      assert.equal(page1.data.pagination.hasNextPage, true)
+      assert.equal(page1.data.pagination.nextPage, 2)
+      assert.equal(page1.data.sampledPipelines, 3)
+      assert.equal(page1.data.totalPipelines, 3)
+    }
+
+    const page2 = await worker.request('flow.listPipelineRuns', {
+      pipelineId: null,
+      pipelineIds: ['p-1', 'p-2', 'p-3'],
+      status: 'all',
+      page: 2,
+      perPage: 2
+    })
+    assert.equal(page2.ok, true)
+    if (page2.ok) {
+      assert.deepEqual(
+        page2.data.items.map((r) => `${r.pipelineId}:${r.runId}`),
+        ['p-1:101']
+      )
+      assert.equal(page2.data.pagination.hasNextPage, false)
+      assert.equal(page2.data.pagination.nextPage, null)
+    }
+
     assert.ok(!worker.logs.join('\n').includes(TOKEN))
     assert.deepEqual(worker.refusals, [])
     await worker.deactivate()

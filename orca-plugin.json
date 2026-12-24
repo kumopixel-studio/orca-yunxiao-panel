@@ -4,7 +4,7 @@
   "execution": "trusted-worker",
   "id": "yunxiao-panel",
   "name": "云效",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "description": "在右侧栏集成阿里云云效（中心站）：Projex 工作项与迭代、Codeup 代码库与合并请求（PR/MR）、Flow 流水线与日志，深度联动 Orca 工作区与 Agent。",
   "license": "MIT",
   "engines": {

@@ -95,6 +95,7 @@ export const pageAtom = atom<number>(1)
 export const listLoadingAtom = atom<boolean>(false)
 export const listErrorAtom = atom<YunxiaoError | null>(null)
 export const searchDraftAtom = atom<string>('')
+export const filterDrawerOpenAtom = atom<boolean>(false)
 export const showColumnPickerAtom = atom<boolean>(false)
 export const selectedTableKeysAtom = atom<string[]>([])
 
@@ -105,8 +106,12 @@ export const detailLoadingAtom = atom<boolean>(false)
 export const detailErrorAtom = atom<YunxiaoError | null>(null)
 
 // Feedback banner (copy, workspace, create, comment confirmations).
-export type CopyFeedback = { kind: 'success' | 'error'; text: string } | null
+export type CopyFeedback = { kind: 'success' | 'error' | 'info'; text: string } | null
 export const copyFeedbackAtom = atom<CopyFeedback>(null)
+
+// Header account menu & disconnect confirmation.
+export const accountMenuOpenAtom = atom<boolean>(false)
+export const confirmDisconnectAtom = atom<boolean>(false)
 
 // Orca workspace integration state.
 export const orcaProjectsAtom = atom<OrcaProjectOption[]>([])
@@ -126,6 +131,7 @@ export const composerBranchNameAtom = atom<string>('')
 export const composerBaseBranchAtom = atom<string>('')
 export const composerAgentAtom = atom<string>('claude')
 export const composerPromptAtom = atom<string>('')
+export const composerDefaultPromptAtom = atom<string>('')
 export const composerPromptDirtyAtom = atom<boolean>(false)
 export const composerPromptLoadingAtom = atom<boolean>(false)
 export const composerOpenAfterAtom = atom<boolean>(true)
@@ -297,6 +303,9 @@ export function patchPrefs(patch: Partial<PanelPreferences>): PanelPreferences {
 }
 
 export function setActiveModule(mod: PanelModule): void {
+  set(accountMenuOpenAtom, false)
+  set(confirmDisconnectAtom, false)
+  set(filterDrawerOpenAtom, false)
   if (getPrefs().activeModule === mod) return
   patchPrefs({ activeModule: mod })
 }
@@ -731,6 +740,7 @@ export async function disconnect(): Promise<void> {
   set(detailAtom, null)
   set(detailErrorAtom, null)
   set(selectedTableKeysAtom, [])
+  set(filterDrawerOpenAtom, false)
   set(showColumnPickerAtom, false)
   set(copyFeedbackAtom, null)
   set(workspaceComposerTargetAtom, null)
@@ -739,11 +749,15 @@ export async function disconnect(): Promise<void> {
   set(createAssigneeIdAtom, '')
   set(createAssigneeFilterAtom, '')
   set(createErrorAtom, null)
+  set(accountMenuOpenAtom, false)
+  set(confirmDisconnectAtom, false)
   set(commentDraftAtom, '')
   set(commentErrorAtom, null)
 }
 
 export function openReauth(): void {
+  set(accountMenuOpenAtom, false)
+  set(confirmDisconnectAtom, false)
   set(connectErrorAtom, null)
   set(tokenInputAtom, '')
   set(needsReauthAtom, true)
@@ -762,6 +776,8 @@ export function selectProject(projectId: string): void {
   set(workflowStatusesAtom, [])
   set(observedStatusesAtom, [])
   set(sprintsAtom, [])
+  set(workitemsAtom, [])
+  set(paginationAtom, EMPTY_PAGINATION)
   set(activeWorkitemIdAtom, null)
   set(detailAtom, null)
   set(detailErrorAtom, null)
@@ -776,6 +792,8 @@ export function selectCategory(category: WorkitemCategory): void {
   if (cur.category === category) return
   set(workflowStatusesAtom, [])
   set(observedStatusesAtom, [])
+  set(workitemsAtom, [])
+  set(paginationAtom, EMPTY_PAGINATION)
   patchPrefs({ category, statusIds: [], statusNames: {} })
   if (cur.projectId) {
     void fetchStatusesFor(cur.projectId, category, panelRunId)
@@ -916,6 +934,10 @@ export function toggleColumn(columnKey: ColumnKey): void {
   }
 }
 
+export function resetDefaultColumns(): void {
+  patchPrefs({ visibleColumns: [...DEFAULT_VISIBLE_COLUMNS] })
+}
+
 export function goToPage(nextPage: number): void {
   const page = Math.max(1, Math.round(nextPage))
   const current = read(paginationAtom)
@@ -939,15 +961,16 @@ export function refreshList(): void {
 export async function openDetail(workitemId: string): Promise<void> {
   if (!workitemId) return
   const runId = panelRunId
-  if (read(activeWorkitemIdAtom) !== workitemId) {
+  const isSameItem = read(activeWorkitemIdAtom) === workitemId && read(detailAtom)?.id === workitemId
+  if (!isSameItem) {
     set(commentDraftAtom, '')
+    set(detailAtom, null)
   }
   set(commentErrorAtom, null)
   set(workitemUpdateErrorAtom, null)
   set(activeWorkitemIdAtom, workitemId)
   set(detailLoadingAtom, true)
   set(detailErrorAtom, null)
-  set(detailAtom, null)
   void loadOrgMembers()
 
   const seq = ++detailReqSeq
@@ -985,16 +1008,22 @@ export function closeDetail(): void {
   set(detailLoadingAtom, false)
 }
 
-export function showFeedback(kind: 'success' | 'error', text: string): void {
+export function dismissFeedback(): void {
+  clearCopyTimer()
+  set(copyFeedbackAtom, null)
+}
+
+export function showFeedback(kind: 'success' | 'error' | 'info', text: string): void {
   const runId = panelRunId
   clearCopyTimer()
   set(copyFeedbackAtom, { kind, text })
+  const durationMs = kind === 'error' ? 7000 : 3500
   copyTimer = setTimeout(() => {
     if (runId === panelRunId) {
       set(copyFeedbackAtom, null)
     }
     copyTimer = null
-  }, 3500)
+  }, durationMs)
 }
 
 export async function copyTextWithFeedback(text: string, label: string): Promise<void> {
@@ -1074,6 +1103,18 @@ export async function refreshOrcaState(): Promise<void> {
   }
 }
 
+export function handleWorkspaceChangedEvent(
+  context: { workspaceId?: string; branch?: string } | null
+): void {
+  if (context === null) {
+    set(focusedWorkspaceIdAtom, null)
+    return
+  }
+  if (typeof context.workspaceId === 'string' && context.workspaceId.trim()) {
+    set(focusedWorkspaceIdAtom, context.workspaceId.trim())
+  }
+}
+
 export function openWorkspaceComposerForTarget(target: WorkspaceComposerTarget): void {
   const runId = panelRunId
   const curPrefs = getPrefs()
@@ -1085,18 +1126,21 @@ export function openWorkspaceComposerForTarget(target: WorkspaceComposerTarget):
     curPrefs.lastOrcaProjectId && gitProjects.some((p) => p.id === curPrefs.lastOrcaProjectId)
       ? curPrefs.lastOrcaProjectId
       : (gitProjects[0]?.id ?? '')
-  const defaultWorkspace =
-    focusedId && workspaces.some((w) => w.id === focusedId)
-      ? focusedId
-      : (workspaces[0]?.id ?? '')
+  const preferredWsId =
+    target.initialWorkspaceId && workspaces.some((w) => w.id === target.initialWorkspaceId)
+      ? target.initialWorkspaceId
+      : focusedId && workspaces.some((w) => w.id === focusedId)
+        ? focusedId
+        : (workspaces[0]?.id ?? '')
 
   set(workspaceComposerTargetAtom, target)
   set(composerModeAtom, target.initialMode)
   set(composerProjectIdAtom, defaultProject)
-  set(composerWorkspaceIdAtom, defaultWorkspace)
+  set(composerWorkspaceIdAtom, preferredWsId)
   set(composerBranchNameAtom, target.suggestedBranch)
   set(composerBaseBranchAtom, '')
   set(composerAgentAtom, curPrefs.lastAgent || 'claude')
+  set(composerDefaultPromptAtom, target.initialPrompt)
   set(composerPromptAtom, target.initialPrompt)
   set(composerPromptDirtyAtom, false)
   set(composerOpenAfterAtom, true)
@@ -1116,9 +1160,13 @@ export function openWorkspaceComposerForTarget(target: WorkspaceComposerTarget):
         if (runId !== panelRunId || seq !== composerDetailReqSeq) return
         set(composerPromptLoadingAtom, false)
         const active = read(workspaceComposerTargetAtom)
-        if (!active || active.id !== target.id || read(composerPromptDirtyAtom)) return
+        if (!active || active.id !== target.id) return
         if (res.ok) {
-          set(composerPromptAtom, buildWorkitemPrompt(res.data))
+          const enriched = buildWorkitemPrompt(res.data)
+          set(composerDefaultPromptAtom, enriched)
+          if (!read(composerPromptDirtyAtom)) {
+            set(composerPromptAtom, enriched)
+          }
         }
       })
       .catch(() => {
@@ -1131,9 +1179,15 @@ export function openWorkspaceComposerForTarget(target: WorkspaceComposerTarget):
   }
 }
 
+export function resetComposerPrompt(): void {
+  set(composerPromptAtom, read(composerDefaultPromptAtom))
+  set(composerPromptDirtyAtom, false)
+}
+
 export function openWorkspaceComposer(
   item: WorkItemSummary | WorkItemDetail,
-  mode: ComposerMode = 'create'
+  mode: ComposerMode = 'create',
+  workspaceId?: string
 ): void {
   const hasFullDetail = 'description' in item && typeof item.description === 'string'
   openWorkspaceComposerForTarget({
@@ -1144,6 +1198,7 @@ export function openWorkspaceComposer(
     suggestedBranch: suggestBranchName(item),
     initialPrompt: buildWorkitemPrompt(item),
     initialMode: mode,
+    initialWorkspaceId: workspaceId,
     linkableWorkitemId: item.id,
     enrichWorkitemId: hasFullDetail ? undefined : item.id
   })
@@ -1354,6 +1409,14 @@ export function closeCreateWorkitem(): void {
   set(createAssigneeFilterAtom, '')
   set(createErrorAtom, null)
   set(createSubmittingAtom, false)
+}
+
+export function clearCreateWorkitemDraft(): void {
+  set(createSubjectDraftAtom, '')
+  set(createDescDraftAtom, '')
+  set(createAssigneeIdAtom, read(currentUserAtom)?.id ?? '')
+  set(createAssigneeFilterAtom, '')
+  set(createErrorAtom, null)
 }
 
 export function setCreateCategory(category: WorkitemCategory): void {

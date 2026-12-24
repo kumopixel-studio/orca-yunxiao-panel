@@ -43,6 +43,7 @@ export const codeupSearchActiveAtom = atom<string>('')
 // Detail state.
 export const activeCrKeyAtom = atom<{ repoId: string; localId: string } | null>(null)
 export const crDetailAtom = atom<CodeupChangeRequestDetail | null>(null)
+export const crDetailTabAtom = atom<'overview' | 'diffs' | 'comments'>('overview')
 export const crDetailLoadingAtom = atom<boolean>(false)
 export const crDetailErrorAtom = atom<YunxiaoError | null>(null)
 
@@ -71,6 +72,7 @@ export const createCrTargetBranchAtom = atom<string>('')
 export const createCrTitleAtom = atom<string>('')
 export const createCrDescAtom = atom<string>('')
 export const createCrReviewerIdAtom = atom<string>('')
+export const createCrReviewerFilterAtom = atom<string>('')
 export const createCrSubmittingAtom = atom<boolean>(false)
 export const createCrErrorAtom = atom<string | null>(null)
 
@@ -98,9 +100,22 @@ export function clearCodeupState(): void {
   set(codeupListErrorAtom, null)
   set(activeCrKeyAtom, null)
   set(crDetailAtom, null)
+  set(crDetailTabAtom, 'overview')
   set(crDetailErrorAtom, null)
   set(createCrOpenAtom, false)
+  set(createCrReviewerFilterAtom, '')
   set(createCrErrorAtom, null)
+}
+
+export function formatReviewerOpinion(
+  status: string | null,
+  hasReviewed: boolean
+): { label: string; tone: Tone } {
+  const s = (status ?? '').trim().toUpperCase()
+  if (s === 'PASS' || s === 'APPROVED') return { label: '已通过', tone: 'success' }
+  if (s === 'NOT_PASS' || s === 'REJECTED') return { label: '不通过', tone: 'danger' }
+  if (hasReviewed) return { label: '已评审', tone: 'accent' }
+  return { label: '待评审', tone: 'neutral' }
 }
 
 export function getCrStatusMeta(status: string): { label: string; tone: Tone } {
@@ -209,6 +224,8 @@ export function refreshCodeup(): void {
 export function selectCodeupRepo(repoId: string): void {
   const nextId = repoId === '__all__' ? null : repoId
   if (getPrefs().codeupRepoId === nextId) return
+  set(codeupPrsAtom, [])
+  set(codeupPaginationAtom, EMPTY_PAGINATION)
   patchPrefs({ codeupRepoId: nextId })
   void loadChangeRequests(1)
 }
@@ -222,6 +239,13 @@ export function selectCodeupState(state: CodeupStateFilter): void {
 export function selectCodeupRole(role: CodeupRoleFilter): void {
   if (getPrefs().codeupRole === role) return
   patchPrefs({ codeupRole: role })
+  void loadChangeRequests(1)
+}
+
+export function resetCodeupFilters(): void {
+  set(codeupSearchDraftAtom, '')
+  set(codeupSearchActiveAtom, '')
+  patchPrefs({ codeupState: 'opened', codeupRole: 'all' })
   void loadChangeRequests(1)
 }
 
@@ -251,11 +275,21 @@ export async function openChangeRequestDetail(repoId: string, localId: string): 
   if (!repoId || !localId) return
   const runId = codeupRunId
   const prev = read(activeCrKeyAtom)
-  if (!prev || prev.repoId !== repoId || prev.localId !== localId) {
+  const currentDetail = read(crDetailAtom)
+  const isSameCr = Boolean(
+    prev &&
+      prev.repoId === repoId &&
+      prev.localId === localId &&
+      currentDetail?.localId === localId &&
+      currentDetail?.projectId === repoId
+  )
+  if (!isSameCr) {
     set(crCommentDraftAtom, '')
     set(crReviewCommentAtom, '')
     set(crMergeMessageAtom, '')
     set(crMergeConfirmAtom, false)
+    set(crDetailAtom, null)
+    set(crDetailTabAtom, 'overview')
   }
   set(crCommentErrorAtom, null)
   set(crReviewErrorAtom, null)
@@ -263,7 +297,6 @@ export async function openChangeRequestDetail(repoId: string, localId: string): 
   set(activeCrKeyAtom, { repoId, localId })
   set(crDetailLoadingAtom, true)
   set(crDetailErrorAtom, null)
-  set(crDetailAtom, null)
 
   const seq = ++prDetailReqSeq
   try {
@@ -467,15 +500,42 @@ export function openCreateChangeRequest(): void {
   const repos = read(codeupReposAtom)
   const curRepo = getPrefs().codeupRepoId ?? read(codeupMatchedRepoIdAtom) ?? repos[0]?.id ?? ''
   set(createCrRepoIdAtom, curRepo)
+  set(createCrReviewerFilterAtom, '')
   set(createCrErrorAtom, null)
   set(createCrSubmittingAtom, false)
   set(createCrOpenAtom, true)
-  if (curRepo) void loadBranchesForCreate(curRepo)
+  if (curRepo) {
+    void loadBranchesForCreate(curRepo)
+  } else if (repos.length === 0 && !read(codeupReposLoadingAtom)) {
+    void loadCodeupRepos().then(() => {
+      if (!read(createCrOpenAtom) || read(createCrRepoIdAtom)) return
+      const loaded = read(codeupReposAtom)
+      const fallbackRepo = getPrefs().codeupRepoId ?? read(codeupMatchedRepoIdAtom) ?? loaded[0]?.id ?? ''
+      if (fallbackRepo) {
+        set(createCrRepoIdAtom, fallbackRepo)
+        void loadBranchesForCreate(fallbackRepo)
+      }
+    })
+  }
   void loadOrgMembers()
+}
+
+export function reloadCreateCrBranches(): void {
+  const repoId = read(createCrRepoIdAtom)
+  if (repoId) void loadBranchesForCreate(repoId)
+}
+
+export function clearCreateCrDraft(): void {
+  set(createCrTitleAtom, '')
+  set(createCrDescAtom, '')
+  set(createCrReviewerIdAtom, '')
+  set(createCrReviewerFilterAtom, '')
+  set(createCrErrorAtom, null)
 }
 
 export function closeCreateChangeRequest(): void {
   set(createCrOpenAtom, false)
+  set(createCrReviewerFilterAtom, '')
   set(createCrErrorAtom, null)
   set(createCrSubmittingAtom, false)
 }

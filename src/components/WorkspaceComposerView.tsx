@@ -5,6 +5,7 @@ import {
   Callout,
   Checkbox,
   Code,
+  Field,
   Heading,
   Input,
   RadioGroup,
@@ -33,14 +34,15 @@ import {
   composerSkipSetupAtom,
   composerSubmittingAtom,
   composerWorkspaceIdAtom,
-  copyFeedbackAtom,
   copyTextWithFeedback,
+  focusedWorkspaceIdAtom,
   openLinkedWorkspace,
   orcaProjectsAtom,
   orcaStateErrorAtom,
   orcaStateLoadingAtom,
   orcaWorkspacesAtom,
   refreshOrcaState,
+  resetComposerPrompt,
   submitWorkspaceComposer,
   unlinkWorkitemWorkspace,
   workspaceComposerTargetAtom,
@@ -48,6 +50,8 @@ import {
   type ComposerMode
 } from '../panel-state'
 import { ORCA_AGENT_OPTIONS } from '../protocol'
+import { validateBranchName } from '../task-actions'
+import { SubViewHeader } from './shared'
 
 const EMPTY_OPTION_VALUE = '__empty__'
 const NO_AGENT_VALUE = '__none__'
@@ -59,6 +63,7 @@ export function WorkspaceComposerView() {
   const mode = read(composerModeAtom)
   const orcaProjects = read(orcaProjectsAtom)
   const orcaWorkspaces = read(orcaWorkspacesAtom)
+  const focusedWorkspaceId = read(focusedWorkspaceIdAtom)
   const orcaLoading = read(orcaStateLoadingAtom)
   const orcaError = read(orcaStateErrorAtom)
   const allLinks = read(workspaceLinksAtom)
@@ -70,21 +75,23 @@ export function WorkspaceComposerView() {
   const baseBranch = read(composerBaseBranchAtom)
   const selectedAgent = read(composerAgentAtom)
   const prompt = read(composerPromptAtom)
+  const promptDirty = read(composerPromptDirtyAtom)
   const promptLoading = read(composerPromptLoadingAtom)
   const openAfter = read(composerOpenAfterAtom)
   const skipSetup = read(composerSkipSetupAtom)
   const submitting = read(composerSubmittingAtom)
   const errorMsg = read(composerErrorAtom)
-  const feedback = read(copyFeedbackAtom)
+
+  const branchError = validateBranchName(branchName)
 
   const modeOptions: { value: ComposerMode; label: string }[] = target.linkableWorkitemId
     ? [
         { value: 'create', label: '新建工作区' },
-        { value: 'launch', label: '已有工作区启动 Agent' },
-        { value: 'link', label: '仅关联工作区' }
+        { value: 'launch', label: '启动 Agent' },
+        { value: 'link', label: '仅关联' }
       ]
     : [
-        { value: 'launch', label: '已有工作区启动 Agent' },
+        { value: 'launch', label: '启动 Agent' },
         { value: 'create', label: '新建工作区' }
       ]
   const effectiveMode: ComposerMode = modeOptions.some((o) => o.value === mode)
@@ -115,7 +122,8 @@ export function WorkspaceComposerView() {
       ? orcaWorkspaces.slice(0, 499).map((w) => {
           const prefix = w.projectName ? `${w.projectName} / ` : ''
           const branch = w.branch ? ` (${w.branch})` : ''
-          return { value: w.id, label: `${prefix}${w.name}${branch}` }
+          const focused = w.id === focusedWorkspaceId ? '（当前工作区）' : ''
+          return { value: w.id, label: `${prefix}${w.name}${branch}${focused}` }
         })
       : [
           {
@@ -143,7 +151,7 @@ export function WorkspaceComposerView() {
   const canSubmit =
     !submitting &&
     (effectiveMode === 'create'
-      ? gitProjects.length > 0 && branchName.trim().length > 0
+      ? gitProjects.length > 0 && branchName.trim().length > 0 && !branchError
       : effectiveMode === 'launch'
         ? orcaWorkspaces.length > 0 && Boolean(effectiveLaunchAgent)
         : orcaWorkspaces.length > 0 && Boolean(target.linkableWorkitemId))
@@ -161,20 +169,22 @@ export function WorkspaceComposerView() {
 
   return (
     <Stack gap="md">
-      <Row justify="between" align="center" gap="xs">
-        <Button size="sm" variant="ghost" onPress={closeWorkspaceComposer}>
-          ← 返回
-        </Button>
-        <Button
-          size="xs"
-          variant="outline"
-          icon="refresh"
-          disabled={orcaLoading}
-          onPress={() => void refreshOrcaState()}
-        >
-          刷新工作区
-        </Button>
-      </Row>
+      <SubViewHeader
+        backLabel="← 返回"
+        onBack={closeWorkspaceComposer}
+        refreshing={orcaLoading}
+        actions={
+          <Button
+            size="xs"
+            variant="outline"
+            icon="refresh"
+            disabled={orcaLoading}
+            onPress={() => void refreshOrcaState()}
+          >
+            刷新工作区
+          </Button>
+        }
+      />
 
       <Stack gap="xs">
         <Heading level={2}>工作区与 Agent</Heading>
@@ -185,15 +195,6 @@ export function WorkspaceComposerView() {
           </Text>
         </Row>
       </Stack>
-
-      {feedback ? (
-        <Callout
-          tone={feedback.kind === 'success' ? 'success' : 'danger'}
-          icon={feedback.kind === 'success' ? 'check' : 'error'}
-        >
-          {feedback.text}
-        </Callout>
-      ) : null}
 
       {orcaError ? (
         <Callout tone="warning" title="无法读取 Orca 项目/工作区" icon="warning">
@@ -208,12 +209,12 @@ export function WorkspaceComposerView() {
       ) : null}
 
       {target.linkableWorkitemId && linked.length > 0 ? (
-        <Box border radius="sm" padding="sm" background="muted" gap="xs">
+        <Box border radius="md" padding="sm" background="muted" gap="xs">
           <Text size="xs" weight="semibold">
             {`已关联工作区（${linked.length}）`}
           </Text>
           {linked.map((lw) => (
-            <Row key={lw.workspaceId} justify="between" align="center" gap="xs">
+            <Row key={lw.workspaceId} justify="between" align="center" gap="xs" wrap>
               <Row gap="xs" align="center" wrap>
                 <Badge tone="accent">{lw.name}</Badge>
                 {lw.branch && lw.branch !== lw.name ? (
@@ -225,6 +226,21 @@ export function WorkspaceComposerView() {
               <Row gap="xs">
                 <Button size="xs" variant="outline" onPress={() => void openLinkedWorkspace(lw.workspaceId)}>
                   打开
+                </Button>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  icon="bot"
+                  onPress={() => {
+                    set(composerModeAtom, 'launch')
+                    set(composerWorkspaceIdAtom, lw.workspaceId)
+                    set(composerErrorAtom, null)
+                    if (read(composerAgentAtom) === NO_AGENT_VALUE) {
+                      set(composerAgentAtom, ORCA_AGENT_OPTIONS[0].value)
+                    }
+                  }}
+                >
+                  启动 Agent
                 </Button>
                 <Button
                   size="xs"
@@ -259,62 +275,92 @@ export function WorkspaceComposerView() {
 
       {effectiveMode === 'create' ? (
         <Stack gap="sm">
-          <Select
-            label="目标 Git 项目"
-            value={effectiveProjectValue}
-            options={projectOptions}
-            disabled={gitProjects.length === 0 || submitting}
-            onChange={(val) => {
-              if (val !== EMPTY_OPTION_VALUE) set(composerProjectIdAtom, val)
-            }}
-          />
-
-          <Row gap="xs" align="end">
-            <Box grow>
-              <Input
-                label="工作区 / 分支名"
-                value={branchName}
-                placeholder="例如 feat/CORE-101"
-                disabled={submitting}
-                onChange={(val) => set(composerBranchNameAtom, val)}
-              />
-            </Box>
-            <Button
-              size="sm"
-              variant="outline"
-              icon="copy"
-              onPress={() => {
-                const name = branchName.trim() || target.suggestedBranch
-                void copyTextWithFeedback(name, `分支名：${name}`)
+          <Field label="目标 Git 项目" required>
+            <Select
+              label="目标 Git 项目"
+              labelHidden
+              value={effectiveProjectValue}
+              options={projectOptions}
+              disabled={gitProjects.length === 0 || submitting}
+              onChange={(val) => {
+                if (val !== EMPTY_OPTION_VALUE) set(composerProjectIdAtom, val)
+                if (errorMsg) set(composerErrorAtom, null)
               }}
-            >
-              复制分支名
-            </Button>
-          </Row>
+            />
+          </Field>
 
-          <Input
-            label="基础分支（可选）"
-            value={baseBranch}
-            placeholder="留空则使用仓库默认分支"
-            disabled={submitting}
-            onChange={(val) => set(composerBaseBranchAtom, val)}
-          />
+          <Field label="工作区 / 分支名" required error={branchError ?? undefined}>
+            <Row gap="xs" align="center">
+              <Box grow>
+                <Input
+                  label="工作区 / 分支名"
+                  labelHidden
+                  value={branchName}
+                  placeholder="例如 feat/CORE-101"
+                  invalid={Boolean(branchError)}
+                  disabled={submitting}
+                  onChange={(val) => {
+                    set(composerBranchNameAtom, val)
+                    if (errorMsg) set(composerErrorAtom, null)
+                  }}
+                />
+              </Box>
+              <Button
+                size="sm"
+                variant="outline"
+                icon="copy"
+                onPress={() => {
+                  const name = branchName.trim() || target.suggestedBranch
+                  void copyTextWithFeedback(name, `分支名：${name}`)
+                }}
+              >
+                复制分支名
+              </Button>
+            </Row>
+          </Field>
 
-          <Select
-            label="启动 Agent"
-            value={effectiveCreateAgent}
-            options={createAgentOptions}
-            disabled={submitting}
-            onChange={(val) => set(composerAgentAtom, val)}
-          />
+          <Field label="基础分支（可选）">
+            <Input
+              label="基础分支（可选）"
+              labelHidden
+              value={baseBranch}
+              placeholder="留空则使用仓库默认分支"
+              disabled={submitting}
+              onChange={(val) => {
+                set(composerBaseBranchAtom, val)
+                if (errorMsg) set(composerErrorAtom, null)
+              }}
+            />
+          </Field>
+
+          <Field label="启动 Agent">
+            <Select
+              label="启动 Agent"
+              labelHidden
+              value={effectiveCreateAgent}
+              options={createAgentOptions}
+              disabled={submitting}
+              onChange={(val) => {
+                set(composerAgentAtom, val)
+                if (errorMsg) set(composerErrorAtom, null)
+              }}
+            />
+          </Field>
 
           {effectiveCreateAgent !== NO_AGENT_VALUE ? (
             <Stack gap="xs">
-              <Row justify="between" align="center">
+              <Row justify="between" align="center" gap="xs">
                 <Text size="xs" weight="medium">
                   初始 Prompt（已自动带入上下文）
                 </Text>
-                {promptLoading ? <Spinner label="正在补充详情…" /> : null}
+                <Row gap="xs" align="center">
+                  {promptLoading ? <Spinner label="正在补充详情…" /> : null}
+                  {promptDirty ? (
+                    <Button size="xs" variant="ghost" disabled={submitting} onPress={resetComposerPrompt}>
+                      重置默认
+                    </Button>
+                  ) : null}
+                </Row>
               </Row>
               <Textarea
                 label="初始 Prompt"
@@ -347,30 +393,47 @@ export function WorkspaceComposerView() {
 
       {effectiveMode === 'launch' ? (
         <Stack gap="sm">
-          <Select
-            label="目标工作区"
-            value={effectiveWorkspaceValue}
-            options={workspaceOptions}
-            disabled={orcaWorkspaces.length === 0 || submitting}
-            onChange={(val) => {
-              if (val !== EMPTY_OPTION_VALUE) set(composerWorkspaceIdAtom, val)
-            }}
-          />
+          <Field label="目标工作区" required>
+            <Select
+              label="目标工作区"
+              labelHidden
+              value={effectiveWorkspaceValue}
+              options={workspaceOptions}
+              disabled={orcaWorkspaces.length === 0 || submitting}
+              onChange={(val) => {
+                if (val !== EMPTY_OPTION_VALUE) set(composerWorkspaceIdAtom, val)
+                if (errorMsg) set(composerErrorAtom, null)
+              }}
+            />
+          </Field>
 
-          <Select
-            label="选择 Agent"
-            value={effectiveLaunchAgent}
-            options={ORCA_AGENT_OPTIONS}
-            disabled={submitting}
-            onChange={(val) => set(composerAgentAtom, val)}
-          />
+          <Field label="选择 Agent" required>
+            <Select
+              label="选择 Agent"
+              labelHidden
+              value={effectiveLaunchAgent}
+              options={ORCA_AGENT_OPTIONS}
+              disabled={submitting}
+              onChange={(val) => {
+                set(composerAgentAtom, val)
+                if (errorMsg) set(composerErrorAtom, null)
+              }}
+            />
+          </Field>
 
           <Stack gap="xs">
-            <Row justify="between" align="center">
+            <Row justify="between" align="center" gap="xs">
               <Text size="xs" weight="medium">
                 初始 Prompt（已自动带入上下文）
               </Text>
-              {promptLoading ? <Spinner label="正在补充详情…" /> : null}
+              <Row gap="xs" align="center">
+                {promptLoading ? <Spinner label="正在补充详情…" /> : null}
+                {promptDirty ? (
+                  <Button size="xs" variant="ghost" disabled={submitting} onPress={resetComposerPrompt}>
+                    重置默认
+                  </Button>
+                ) : null}
+              </Row>
             </Row>
             <Textarea
               label="初始 Prompt"
@@ -396,17 +459,21 @@ export function WorkspaceComposerView() {
 
       {effectiveMode === 'link' && target.linkableWorkitemId ? (
         <Stack gap="sm">
-          <Select
-            label="选择要关联的工作区"
-            value={effectiveWorkspaceValue}
-            options={workspaceOptions}
-            disabled={orcaWorkspaces.length === 0 || submitting}
-            onChange={(val) => {
-              if (val !== EMPTY_OPTION_VALUE) set(composerWorkspaceIdAtom, val)
-            }}
-          />
+          <Field label="选择要关联的工作区" required>
+            <Select
+              label="选择要关联的工作区"
+              labelHidden
+              value={effectiveWorkspaceValue}
+              options={workspaceOptions}
+              disabled={orcaWorkspaces.length === 0 || submitting}
+              onChange={(val) => {
+                if (val !== EMPTY_OPTION_VALUE) set(composerWorkspaceIdAtom, val)
+                if (errorMsg) set(composerErrorAtom, null)
+              }}
+            />
+          </Field>
           <Text size="xs" muted>
-            关联记录仅保存在当前插件的本地存储中，用于快速跳转和「已关联工作区」筛选。
+            关联记录仅保存在当前插件的本地存储中，用于快速跳转和「已关联」筛选。
           </Text>
         </Stack>
       ) : null}

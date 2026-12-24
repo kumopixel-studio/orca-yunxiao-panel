@@ -388,8 +388,8 @@ describe('panel', () => {
     assert.deepEqual(connectPayload, { organizationId: 'org-1', token: 'pt-input-secret-123456' })
     assert.ok(view.find({ text: /CORE-101/ }))
     assert.ok(view.find({ text: /支持订单批量导出/ }))
-    const nextBtn = view.find({ role: 'button', text: '下一页' })
-    assert.equal(nextBtn?.disabled, true)
+    assert.equal(view.find({ role: 'button', text: '下一页' }), null)
+    assert.ok(view.find({ text: /共 1 条/ }))
     assert.deepEqual(view.errors, [])
     assert.deepEqual(view.warnings, [])
     assert.deepEqual(view.refusals, [])
@@ -424,13 +424,14 @@ describe('panel', () => {
     })
 
     const view = await mount(panel, { host })
-    await view.select({ label: '工作项类型' }, 'Bug')
+    await view.press({ role: 'button', text: '缺陷' })
     assert.equal(calls.at(-1)?.category, 'Bug')
 
     await view.press({ role: 'button', text: '分配给我' })
     assert.equal(calls.at(-1)?.preset, 'assignedToMe')
     assert.ok(view.find({ role: 'button', text: '预设: 分配给我' }))
 
+    await view.press({ role: 'button', text: '筛选' })
     await view.select({ label: '迭代筛选' }, 'sp-12')
     assert.equal(calls.at(-1)?.sprintId, 'sp-12')
     assert.ok(view.find({ role: 'button', text: '迭代: 2026-S12' }))
@@ -438,6 +439,7 @@ describe('panel', () => {
     await view.select({ label: '状态筛选' }, 'st-doing')
     assert.deepEqual(calls.at(-1)?.statusIds, ['st-doing'])
     assert.ok(view.find({ role: 'button', text: '状态: 进行中' }))
+    assert.ok(view.find({ role: 'button', text: '筛选 · 2' }))
 
     await view.type({ label: '按标题搜索' }, '导出', { replace: true, submit: true })
     assert.equal(calls.at(-1)?.search, '导出')
@@ -480,6 +482,8 @@ describe('panel', () => {
     await view.press({ label: '复制编号 CORE-101' })
     assert.deepEqual(copied, ['CORE-101'])
     assert.ok(view.find({ text: /已复制编号：CORE-101/ }))
+    await view.press({ label: '关闭提示' })
+    assert.equal(view.find({ text: /已复制编号：CORE-101/ }), null)
 
     await view.press({ text: '支持订单批量导出' })
     assert.ok(view.find({ text: /支持导出最多 10000 行 CSV/ }))
@@ -581,7 +585,7 @@ describe('panel', () => {
     await view.press({ role: 'button', text: '打开工作区: feat/CORE-101' })
     assert.equal(openedWsId, 'ws-core-101')
 
-    await view.press({ role: 'button', text: '已关联工作区' })
+    await view.press({ role: 'button', text: '已关联' })
     assert.ok(view.find({ text: /CORE-101/ }))
     assert.equal(view.find({ text: /CORE-102/ }), null)
 
@@ -718,20 +722,16 @@ describe('panel', () => {
     })
 
     const view = await mount(panel, { host })
-    await view.press({ role: 'button', text: '代码 PR' })
+    await view.select({ label: '云效模块' }, 'pr')
 
     assert.ok(view.find({ text: /已匹配仓库/ }))
     assert.ok(view.find({ text: /feat: 接入云效 Codeup PR 评审/ }))
 
     await view.press({ text: 'feat: 接入云效 Codeup PR 评审' })
-    assert.ok(view.find({ text: /变更文件（1）/ }))
-    assert.ok(view.find({ text: /整体设计不错/ }))
+    assert.ok(view.find({ text: /评审人（1）/ }))
+    assert.ok(view.find({ text: /待评审/ }))
 
-    await view.type({ label: 'PR 评论内容' }, '补充一条 PR 评论', { replace: true })
-    await view.press({ role: 'button', text: '发表 PR 评论' })
-    assert.equal(postedCrComment, '补充一条 PR 评论')
-
-    // Review PASS inside collapsible.
+    // Review PASS inside collapsible on overview tab.
     await view.toggle({ label: '代码评审（通过 / 不通过）' })
     await view.press({ role: 'button', text: '评审通过' })
     assert.equal(reviewedReq?.opinion, 'PASS')
@@ -742,6 +742,17 @@ describe('panel', () => {
     await view.toggle({ label: '我确认执行合并操作' })
     await view.press({ role: 'button', text: '合并 PR' })
     assert.equal(mergedReq?.mergeType, 'no-fast-forward')
+
+    // Diffs tab.
+    await view.select({ label: 'PR 详情视图' }, 'diffs')
+    assert.ok(view.find({ text: /src\/panel\.tsx/ }))
+
+    // Comments tab.
+    await view.select({ label: 'PR 详情视图' }, 'comments')
+    assert.ok(view.find({ text: /整体设计不错/ }))
+    await view.type({ label: 'PR 评论内容' }, '补充一条 PR 评论', { replace: true })
+    await view.press({ role: 'button', text: '发表 PR 评论' })
+    assert.equal(postedCrComment, '补充一条 PR 评论')
 
     await view.press({ role: 'button', text: '让 Agent Review' })
     assert.ok(view.find({ text: /PR #42/ }))
@@ -763,20 +774,24 @@ describe('panel', () => {
     await view.unmount()
   })
 
-  test('switches to Flow Pipeline module, views run detail and job log, and launches Agent debug', async () => {
+  test('switches to Flow Pipeline module, supports all-pipelines view, views run detail and job log, and launches Agent debug', async () => {
     let triggeredReq: Record<string, unknown> | null = null
     let retriedJobId = ''
     let launchedDebugReq: Record<string, unknown> | null = null
+    const runQueryCalls: Record<string, unknown>[] = []
     const host = createConnectedHost({
       extraRequests: {
         'flow.listPipelines': {
           ok: true,
           data: {
-            items: [{ id: 'pipe-1', name: '核心 CI 流水线', createTime: 1700000000000 }],
+            items: [
+              { id: 'pipe-1', name: '核心 CI 流水线', createTime: 1700000000000 },
+              { id: 'pipe-2', name: '灰度发布流水线', createTime: 1700000001000 }
+            ],
             pagination: {
               page: 1,
               perPage: 30,
-              total: 1,
+              total: 2,
               totalPages: 1,
               nextPage: null,
               hasNextPage: false,
@@ -785,28 +800,47 @@ describe('panel', () => {
             focusedBranch: 'feat/ci-fix'
           }
         },
-        'flow.listPipelineRuns': {
-          ok: true,
-          data: {
-            items: [
-              {
-                runId: '108',
-                pipelineId: 'pipe-1',
-                status: 'FAIL',
-                triggerMode: 1,
-                creator: '张伟',
-                startTime: 1700000000000,
-                endTime: 1700000120000
+        'flow.listPipelineRuns': (input: unknown) => {
+          const req = input as Record<string, unknown>
+          runQueryCalls.push(req)
+          const allRuns = [
+            {
+              runId: '108',
+              pipelineId: 'pipe-1',
+              pipelineName: '核心 CI 流水线',
+              status: 'FAIL',
+              triggerMode: 1,
+              creator: '张伟',
+              startTime: 1700000000000,
+              endTime: 1700000120000
+            },
+            {
+              runId: '205',
+              pipelineId: 'pipe-2',
+              pipelineName: '灰度发布流水线',
+              status: 'SUCCESS',
+              triggerMode: 3,
+              creator: '李娜',
+              startTime: 1699999900000,
+              endTime: 1699999980000
+            }
+          ]
+          const filtered = req.pipelineId
+            ? allRuns.filter((r) => r.pipelineId === req.pipelineId)
+            : allRuns
+          return {
+            ok: true,
+            data: {
+              items: filtered,
+              pagination: {
+                page: 1,
+                perPage: 15,
+                total: filtered.length,
+                totalPages: 1,
+                nextPage: null,
+                hasNextPage: false,
+                hitWindowLimit: false
               }
-            ],
-            pagination: {
-              page: 1,
-              perPage: 15,
-              total: 1,
-              totalPages: 1,
-              nextPage: null,
-              hasNextPage: false,
-              hitWindowLimit: false
             }
           }
         },
@@ -831,8 +865,21 @@ describe('panel', () => {
     })
 
     const view = await mount(panel, { host })
-    await view.press({ role: 'button', text: '流水线' })
+    await view.select({ label: '云效模块' }, 'pipelines')
+    // Default is 全部流水线 and shows runs from both pipelines.
+    assert.equal(view.valueOf({ label: '选择流水线' }), '__all__')
+    assert.equal(runQueryCalls.at(-1)?.pipelineId, null)
+    assert.deepEqual(runQueryCalls.at(-1)?.pipelineIds, ['pipe-1', 'pipe-2'])
     assert.ok(view.find({ text: /核心 CI 流水线 #108/ }))
+    assert.ok(view.find({ text: /灰度发布流水线 #205/ }))
+
+    // Switch to a single pipeline, then back to 全部流水线.
+    await view.select({ label: '选择流水线' }, 'pipe-1')
+    assert.equal(runQueryCalls.at(-1)?.pipelineId, 'pipe-1')
+    assert.equal(view.find({ text: /灰度发布流水线 #205/ }), null)
+    await view.select({ label: '选择流水线' }, '__all__')
+    assert.equal(runQueryCalls.at(-1)?.pipelineId, null)
+    assert.ok(view.find({ text: /灰度发布流水线 #205/ }))
 
     await view.press({ text: '核心 CI 流水线 #108' })
     assert.ok(view.find({ text: /运行单元测试/ }))
@@ -853,11 +900,13 @@ describe('panel', () => {
     assert.equal(launchedDebugReq?.recordLink, false)
     assert.ok(String(launchedDebugReq?.prompt).includes('Expected 2 to equal 3'))
 
-    // Verify manual trigger flow works from list view too.
+    // Verify manual trigger flow works from 全部流水线 view with target pipeline selector.
     await view.press({ role: 'button', text: '← 返回流水线列表' })
     await view.toggle({ label: '手动触发运行' })
+    assert.equal(view.valueOf({ label: '目标流水线' }), 'pipe-1')
+    await view.select({ label: '目标流水线' }, 'pipe-2')
     await view.press({ role: 'button', text: '触发运行' })
-    assert.equal(triggeredReq?.pipelineId, 'pipe-1')
+    assert.equal(triggeredReq?.pipelineId, 'pipe-2')
     assert.equal(triggeredReq?.branch, 'feat/ci-fix')
 
     assert.deepEqual(view.errors, [])
@@ -870,7 +919,7 @@ describe('panel', () => {
     const host = createConnectedHost()
     const view = await mount(panel, { host })
 
-    await view.press({ label: '列显示设置' })
+    await view.press({ label: '视图与列设置' })
     await view.toggle({ label: '迭代' })
     await view.select({ label: '视图' }, 'table')
     assert.ok(view.find({ label: '工作项表格' }))
@@ -913,9 +962,263 @@ describe('panel', () => {
     const view = await mount(panel, { host })
     assert.ok(view.find({ text: /请重新填写令牌/ }))
     await view.press({ role: 'button', text: '返回列表' })
+    await view.press({ label: '连接与账号' })
     await view.press({ role: 'button', text: '断开连接' })
+    assert.equal(disconnected, false)
+    await view.press({ role: 'button', text: '确认断开' })
     assert.equal(disconnected, true)
     assert.ok(view.find({ role: 'button', text: '连接' }))
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.warnings, [])
+    assert.deepEqual(view.refusals, [])
+    await view.unmount()
+  })
+
+  test('supports PR external open, reviewer badges, and inline branch conflict validation', async () => {
+    const crWithUrl: CodeupChangeRequestDetail = {
+      ...sampleCrDetail,
+      webUrl: 'https://codeup.aliyun.com/org-1/orca-repo/change/42',
+      reviewers: [
+        { userId: 'u-2', name: '李娜', hasReviewed: true, reviewOpinionStatus: 'PASS' },
+        { userId: 'u-3', name: '王五', hasReviewed: false, reviewOpinionStatus: null }
+      ]
+    }
+    const host = createConnectedHost({
+      extraRequests: {
+        'codeup.listRepos': {
+          ok: true,
+          data: { repos: sampleCodeupRepos, matchedRepoId: 'repo-1', focusedBranch: 'feat/codeup' }
+        },
+        'codeup.listBranches': {
+          ok: true,
+          data: {
+            branches: [
+              { name: 'main', defaultBranch: true, protectedBranch: true },
+              { name: 'feat/codeup', defaultBranch: false, protectedBranch: false }
+            ]
+          }
+        },
+        'codeup.listChangeRequests': {
+          ok: true,
+          data: {
+            items: [crWithUrl],
+            pagination: {
+              page: 1,
+              perPage: 20,
+              total: 1,
+              totalPages: 1,
+              nextPage: null,
+              hasNextPage: false,
+              hitWindowLimit: false
+            }
+          }
+        },
+        'codeup.getChangeRequestDetail': { ok: true, data: crWithUrl }
+      },
+      prefs: { activeModule: 'pr' }
+    })
+
+    const view = await mount(panel, { host })
+    await view.press({ text: 'feat: 接入云效 Codeup PR 评审' })
+    assert.ok(view.find({ text: /已通过/ }))
+    assert.ok(view.find({ text: /待评审/ }))
+
+    await view.press({ label: '在浏览器打开 PR' })
+    const extCalls = host.callsOf('shell.openExternal')
+    assert.equal(extCalls.length, 1)
+    assert.deepEqual(extCalls[0], { url: 'https://codeup.aliyun.com/org-1/orca-repo/change/42' })
+
+    await view.press({ role: 'button', text: '← 返回 PR 列表' })
+    await view.press({ role: 'button', text: '新建 PR' })
+    await view.select({ label: '源分支' }, 'main')
+    assert.ok(view.find({ text: /源分支与目标分支不能相同/ }))
+    assert.equal(view.find({ role: 'button', text: '创建 PR' })?.disabled, true)
+
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.warnings, [])
+    assert.deepEqual(view.refusals, [])
+    await view.unmount()
+  })
+
+  test('validates branch names, resets prompt, clears stale list on project switch, and syncs workspace events', async () => {
+    let secondProjectResolved = false
+    const host = createConnectedHost({
+      onSearch: (input) => {
+        const req = input as { projectId: string }
+        if (req.projectId === 'proj-2') {
+          secondProjectResolved = true
+          return {
+            ok: true,
+            data: {
+              items: [],
+              pagination: {
+                page: 1,
+                perPage: 20,
+                total: 0,
+                totalPages: 0,
+                nextPage: null,
+                hasNextPage: false,
+                hitWindowLimit: false
+              },
+              observedStatuses: []
+            }
+          }
+        }
+        return {
+          ok: true,
+          data: {
+            items: sampleItems,
+            pagination: {
+              page: 1,
+              perPage: 20,
+              total: 2,
+              totalPages: 1,
+              nextPage: null,
+              hasNextPage: false,
+              hitWindowLimit: false
+            },
+            observedStatuses: [{ id: 'st-doing', name: '进行中' }]
+          }
+        }
+      }
+    })
+
+    const view = await mount(panel, { host })
+    await view.emit('workspace.changed', {
+      context: { workspaceId: 'ws-existing', branch: 'feat/live-sync', displayName: 'main-ws', terminals: [] }
+    })
+
+    await view.press({ label: '创建工作区 CORE-101' })
+    await view.type({ label: '工作区 / 分支名' }, 'feat/bad name..', { replace: true })
+    assert.ok(view.find({ text: /分支名不能包含空白或控制字符|分支名包含非法字符/ }))
+    assert.equal(view.find({ role: 'button', text: '创建工作区并启动 Agent' })?.disabled, true)
+
+    await view.type({ label: '初始 Prompt' }, '自定义 prompt', { replace: true })
+    await view.press({ role: 'button', text: '重置默认' })
+    assert.ok(String(view.valueOf({ label: '初始 Prompt' })).includes('CORE-101'))
+    await view.press({ role: 'button', text: '← 返回' })
+
+    // Switching project clears stale CORE-101 items.
+    await view.select({ label: '项目' }, 'proj-2')
+    assert.equal(secondProjectResolved, true)
+    assert.equal(view.find({ text: /CORE-101/ }), null)
+
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.warnings, [])
+    assert.deepEqual(view.refusals, [])
+    await view.unmount()
+  })
+
+  test('confirms before stopping running Flow job, preserves log on refresh, and toggles auto-refresh cleanly', async () => {
+    const stoppedJobs: string[] = []
+    let logCalls = 0
+    const runningDetail: FlowPipelineRunDetail = {
+      ...sampleRunDetail,
+      status: 'RUNNING',
+      endTime: null,
+      stages: [
+        {
+          index: '0',
+          name: '构建阶段',
+          status: 'RUNNING',
+          jobs: [
+            {
+              id: 'job-run',
+              name: '编译服务',
+              status: 'RUNNING',
+              startTime: Date.now() - 30000,
+              endTime: null
+            }
+          ]
+        }
+      ]
+    }
+    const host = createConnectedHost({
+      prefs: { activeModule: 'pipelines', flowPipelineId: 'pipe-1' },
+      extraRequests: {
+        'flow.listPipelines': {
+          ok: true,
+          data: {
+            items: [{ id: 'pipe-1', name: '核心 CI 流水线', createTime: 1700000000000 }],
+            pagination: {
+              page: 1,
+              perPage: 30,
+              total: 1,
+              totalPages: 1,
+              nextPage: null,
+              hasNextPage: false,
+              hitWindowLimit: false
+            },
+            focusedBranch: 'main'
+          }
+        },
+        'flow.listPipelineRuns': {
+          ok: true,
+          data: {
+            items: [
+              {
+                runId: '108',
+                pipelineId: 'pipe-1',
+                pipelineName: '核心 CI 流水线',
+                status: 'RUNNING',
+                triggerMode: 1,
+                creator: '张伟',
+                startTime: Date.now() - 30000,
+                endTime: null
+              }
+            ],
+            pagination: {
+              page: 1,
+              perPage: 15,
+              total: 1,
+              totalPages: 1,
+              nextPage: null,
+              hasNextPage: false,
+              hitWindowLimit: false
+            }
+          }
+        },
+        'flow.getPipelineRunDetail': { ok: true, data: runningDetail },
+        'flow.getPipelineJobLog': () => {
+          logCalls += 1
+          return {
+            ok: true,
+            data: { content: `log snapshot #${logCalls}`, truncated: false, more: true }
+          }
+        },
+        'flow.stopPipelineJob': (input: unknown) => {
+          stoppedJobs.push((input as { jobId: string }).jobId)
+          return { ok: true, data: { ok: true } }
+        }
+      }
+    })
+
+    const view = await mount(panel, { host })
+    await view.press({ text: '核心 CI 流水线 #108' })
+    assert.ok(view.find({ label: '每 10 秒自动刷新' }))
+
+    // Toggle auto-refresh on then off cleanly.
+    await view.toggle({ label: '每 10 秒自动刷新' })
+    assert.equal(view.valueOf({ label: '每 10 秒自动刷新' }), true)
+    await view.toggle({ label: '每 10 秒自动刷新' })
+    assert.equal(view.valueOf({ label: '每 10 秒自动刷新' }), false)
+
+    // Load job log and refresh run detail (log stays visible via stale-while-revalidate).
+    await view.press({ role: 'button', text: '查看日志' })
+    assert.ok(view.find({ text: /log snapshot #1/ }))
+    await view.press({ label: '刷新运行详情' })
+    assert.ok(view.find({ text: /log snapshot #1/ }))
+
+    // 2-step confirmation for stopping a running job.
+    await view.press({ role: 'button', text: '终止' })
+    assert.ok(view.find({ text: /确认终止任务「编译服务」？/ }))
+    await view.press({ role: 'button', text: '取消' })
+    assert.equal(stoppedJobs.length, 0)
+
+    await view.press({ role: 'button', text: '终止' })
+    await view.press({ role: 'button', text: '确认终止' })
+    assert.deepEqual(stoppedJobs, ['job-run'])
+
     assert.deepEqual(view.errors, [])
     assert.deepEqual(view.warnings, [])
     assert.deepEqual(view.refusals, [])

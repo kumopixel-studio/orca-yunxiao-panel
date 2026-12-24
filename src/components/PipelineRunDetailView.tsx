@@ -10,11 +10,14 @@ import {
   IconButton,
   KeyValue,
   read,
+  RelativeTime,
   Row,
   Separator,
+  set,
   Skeleton,
   Spinner,
   Stack,
+  Switch,
   Text,
   type KeyValueItem
 } from 'orca'
@@ -23,6 +26,8 @@ import {
   activeRunKeyAtom,
   closePipelineJobLog,
   closePipelineRunDetail,
+  flowAutoRefreshAtom,
+  flowConfirmStopJobIdAtom,
   flowJobActionBusyAtom,
   flowJobLogAtom,
   flowJobLogErrorAtom,
@@ -33,41 +38,49 @@ import {
   formatDuration,
   formatTriggerMode,
   getFlowStatusMeta,
+  isFlowActiveStatus,
+  isFlowFailedStatus,
   launchAgentDebugForJob,
   loadPipelineJobLog,
   refreshPipelineRunDetail,
   retryFlowJob,
   stopFlowJob,
+  toggleFlowAutoRefresh,
   togglePipelineJobLog
 } from '../flow-state'
-import { copyFeedbackAtom, copyTextWithFeedback, formatDateTime, openReauth } from '../panel-state'
+import { copyTextWithFeedback, formatDateTime } from '../panel-state'
+import { ConfirmBar, ErrorCallout, LoadingBar, SubViewHeader } from './shared'
 
 export function PipelineRunDetailView() {
   const key = read(activeRunKeyAtom)
   const detail = read(flowRunDetailAtom)
   const loading = read(flowRunDetailLoadingAtom)
   const error = read(flowRunDetailErrorAtom)
+  const autoRefresh = read(flowAutoRefreshAtom)
   const activeLogJobId = read(activeLogJobIdAtom)
   const jobLog = read(flowJobLogAtom)
   const jobLogLoading = read(flowJobLogLoadingAtom)
   const jobLogError = read(flowJobLogErrorAtom)
   const busyJobId = read(flowJobActionBusyAtom)
-  const feedback = read(copyFeedbackAtom)
+  const confirmStopJobId = read(flowConfirmStopJobIdAtom)
 
   const headerBar = (
-    <Row justify="between" align="center" gap="xs">
-      <Button size="sm" variant="ghost" onPress={closePipelineRunDetail}>
-        ← 返回流水线列表
-      </Button>
-      <IconButton
-        icon="refresh"
-        label="刷新运行详情"
-        variant="outline"
-        size="sm"
-        disabled={loading}
-        onPress={refreshPipelineRunDetail}
-      />
-    </Row>
+    <SubViewHeader
+      backLabel="← 返回流水线列表"
+      onBack={closePipelineRunDetail}
+      refreshing={loading && Boolean(detail)}
+      actions={
+        <IconButton
+          icon="refresh"
+          label="刷新运行详情"
+          tooltip="刷新运行状态"
+          variant="outline"
+          size="sm"
+          disabled={loading}
+          onPress={refreshPipelineRunDetail}
+        />
+      }
+    />
   )
 
   if (loading && !detail) {
@@ -80,25 +93,11 @@ export function PipelineRunDetailView() {
     )
   }
 
-  if (error) {
+  if (error && !detail) {
     return (
       <Stack gap="md">
         {headerBar}
-        <Callout tone="danger" title="加载运行详情失败" icon="error">
-          <Stack gap="xs">
-            <Text size="sm">{error.message}</Text>
-            <Row gap="xs">
-              <Button size="sm" variant="outline" onPress={refreshPipelineRunDetail}>
-                重试
-              </Button>
-              {error.code === 'unauthorized' ? (
-                <Button size="sm" variant="solid" tone="accent" onPress={openReauth}>
-                  重新填写令牌
-                </Button>
-              ) : null}
-            </Row>
-          </Stack>
-        </Callout>
+        <ErrorCallout title="加载运行详情失败" error={error} onRetry={refreshPipelineRunDetail} />
       </Stack>
     )
   }
@@ -115,6 +114,7 @@ export function PipelineRunDetailView() {
   }
 
   const runMeta = getFlowStatusMeta(detail.status)
+  const runActive = isFlowActiveStatus(detail.status)
   const title = detail.pipelineName || key?.pipelineName || `流水线 ${detail.pipelineId}`
   const metaItems: KeyValueItem[] = [
     { label: '状态', value: runMeta.label, tone: runMeta.tone },
@@ -125,35 +125,67 @@ export function PipelineRunDetailView() {
     { label: '耗时', value: formatDuration(detail.startTime, detail.endTime) }
   ]
 
+  const successStages = detail.stages.filter((s) => s.status.toUpperCase() === 'SUCCESS').length
+  const failedStages = detail.stages.filter((s) => isFlowFailedStatus(s.status)).length
+  const runningStages = detail.stages.filter((s) => isFlowActiveStatus(s.status)).length
+  const hasAttentionStage = detail.stages.some(
+    (s) =>
+      isFlowFailedStatus(s.status) ||
+      isFlowActiveStatus(s.status) ||
+      s.jobs.some((j) => isFlowFailedStatus(j.status) || isFlowActiveStatus(j.status))
+  )
+
   return (
     <Stack gap="md">
       {headerBar}
 
-      {feedback ? (
-        <Callout
-          tone={feedback.kind === 'success' ? 'success' : 'danger'}
-          icon={feedback.kind === 'success' ? 'check' : 'error'}
-        >
-          {feedback.text}
-        </Callout>
+      {loading ? <LoadingBar label="正在刷新运行详情" /> : null}
+
+      {error ? (
+        <ErrorCallout title="刷新运行详情失败" error={error} onRetry={refreshPipelineRunDetail} />
       ) : null}
 
-      <Stack gap="xs">
-        <Row gap="xs" align="center" wrap>
-          <Code>{`#${detail.runId}`}</Code>
-          <Badge tone={runMeta.tone}>{runMeta.label}</Badge>
+      <Box border radius="md" padding="sm" background="card" gap="sm">
+        <Row justify="between" align="center" gap="xs" wrap>
+          <Row gap="xs" align="center" wrap>
+            <Code>{`#${detail.runId}`}</Code>
+            <Badge tone={runMeta.tone}>{runMeta.label}</Badge>
+            {runActive && !detail.endTime && typeof detail.startTime === 'number' && Number.isFinite(detail.startTime) ? (
+              <Text size="xs" muted>
+                已运行 <RelativeTime at={detail.startTime} format="duration" muted />
+              </Text>
+            ) : null}
+          </Row>
+          {runActive ? (
+            <Switch
+              label="每 10 秒自动刷新"
+              checked={autoRefresh}
+              onChange={toggleFlowAutoRefresh}
+            />
+          ) : null}
         </Row>
         <Heading level={2}>{title}</Heading>
-      </Stack>
+      </Box>
 
-      <Box border radius="sm" padding="sm" background="card">
+      <Box border radius="md" padding="sm" background="card">
         <KeyValue label="运行概览" items={metaItems} />
       </Box>
 
       <Separator />
 
       <Stack gap="xs">
-        <Heading level={3}>{`阶段与任务（${detail.stages.length}）`}</Heading>
+        <Row justify="between" align="center" gap="xs" wrap>
+          <Heading level={3}>{`阶段与任务（${detail.stages.length}）`}</Heading>
+          {detail.stages.length > 0 ? (
+            <Row gap="xs" align="center" wrap>
+              <Text size="xs" muted>
+                {`阶段进度：${successStages}/${detail.stages.length} 成功`}
+              </Text>
+              {failedStages > 0 ? <Badge tone="danger">{`${failedStages} 失败`}</Badge> : null}
+              {runningStages > 0 ? <Badge tone="accent">{`${runningStages} 运行中`}</Badge> : null}
+            </Row>
+          ) : null}
+        </Row>
         {detail.stages.length === 0 ? (
           <Text size="sm" muted>
             暂无阶段信息
@@ -161,23 +193,30 @@ export function PipelineRunDetailView() {
         ) : null}
         {detail.stages.map((stage) => {
           const stageMeta = getFlowStatusMeta(stage.status)
+          const stageNeedsAttention =
+            isFlowFailedStatus(stage.status) ||
+            isFlowActiveStatus(stage.status) ||
+            stage.jobs.some((j) => isFlowFailedStatus(j.status) || isFlowActiveStatus(j.status))
+          const defaultOpen = hasAttentionStage ? stageNeedsAttention : true
+
           return (
             <Collapsible
               key={`${stage.index}-${stage.name}`}
               title={`${stage.name} · ${stageMeta.label}`}
-              defaultOpen
+              defaultOpen={defaultOpen}
             >
               <Stack gap="xs">
                 {stage.jobs.map((job) => {
                   const jobMeta = getFlowStatusMeta(job.status)
-                  const upper = job.status.toUpperCase()
-                  const isRunning = upper === 'RUNNING' || upper === 'WAITING'
-                  const isFailed = upper === 'FAIL' || upper === 'FAILED' || upper === 'CANCELED' || upper === 'STOPPED'
+                  const isRunning = isFlowActiveStatus(job.status)
+                  const isFailed = isFlowFailedStatus(job.status)
                   const isBusy = busyJobId === job.id
                   const showingLog = activeLogJobId === job.id
+                  const confirmingStop = confirmStopJobId === job.id
+                  const borderTone = isFailed ? 'danger' : isRunning ? 'accent' : true
 
                   return (
-                    <Box key={job.id} border radius="sm" padding="sm" background="card" gap="xs">
+                    <Box key={job.id} border={borderTone} radius="md" padding="sm" background="card" gap="xs">
                       <Row justify="between" align="center" gap="xs">
                         <Row gap="xs" align="center" wrap>
                           <Text size="sm" weight="medium">
@@ -185,9 +224,15 @@ export function PipelineRunDetailView() {
                           </Text>
                           <Badge tone={jobMeta.tone}>{jobMeta.label}</Badge>
                         </Row>
-                        <Text size="xs" muted>
-                          {formatDuration(job.startTime, job.endTime)}
-                        </Text>
+                        {isRunning && !job.endTime && typeof job.startTime === 'number' && Number.isFinite(job.startTime) ? (
+                          <Text size="xs" muted>
+                            <RelativeTime at={job.startTime} format="duration" muted />
+                          </Text>
+                        ) : (
+                          <Text size="xs" muted>
+                            {formatDuration(job.startTime, job.endTime)}
+                          </Text>
+                        )}
                       </Row>
 
                       <Row gap="xs" wrap align="center">
@@ -222,14 +267,14 @@ export function PipelineRunDetailView() {
                             重试
                           </Button>
                         ) : null}
-                        {isRunning ? (
+                        {isRunning && !confirmingStop ? (
                           <Button
                             size="xs"
                             variant="outline"
                             tone="danger"
                             icon="stop"
                             disabled={isBusy}
-                            onPress={() => void stopFlowJob(job.id)}
+                            onPress={() => set(flowConfirmStopJobIdAtom, job.id)}
                           >
                             终止
                           </Button>
@@ -237,9 +282,21 @@ export function PipelineRunDetailView() {
                         {isBusy ? <Spinner label="正在执行…" /> : null}
                       </Row>
 
+                      {confirmingStop ? (
+                        <ConfirmBar
+                          title={`确认终止任务「${job.name}」？`}
+                          description="终止后正在执行的构建步骤将被中断。"
+                          confirmLabel="确认终止"
+                          busy={isBusy}
+                          onConfirm={() => void stopFlowJob(job.id)}
+                          onCancel={() => set(flowConfirmStopJobIdAtom, null)}
+                        />
+                      ) : null}
+
                       {showingLog ? (
                         <Stack gap="xs">
-                          {jobLogLoading ? <Spinner label="正在加载任务日志…" /> : null}
+                          {jobLogLoading && !jobLog ? <Spinner label="正在加载任务日志…" /> : null}
+                          {jobLogLoading && jobLog ? <LoadingBar label="正在刷新任务日志" /> : null}
                           {jobLogError ? (
                             <Callout tone="danger" title="加载日志失败" icon="error">
                               {jobLogError}
@@ -247,11 +304,15 @@ export function PipelineRunDetailView() {
                           ) : null}
                           {jobLog ? (
                             <Stack gap="xs">
-                              <Row justify="between" align="center">
+                              <Row justify="between" align="center" wrap gap="xs">
                                 <Text size="xs" muted>
-                                  {jobLog.truncated ? '任务日志（已保留末尾）' : '任务日志'}
+                                  {jobLog.truncated
+                                    ? '任务日志（已保留末尾）'
+                                    : jobLog.more
+                                      ? '任务日志（还有更多日志，可稍后刷新）'
+                                      : '任务日志'}
                                 </Text>
-                                <Row gap="xs">
+                                <Row gap="xs" wrap>
                                   <Button
                                     size="xs"
                                     variant="ghost"

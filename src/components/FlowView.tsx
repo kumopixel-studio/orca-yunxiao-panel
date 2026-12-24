@@ -29,27 +29,36 @@ import {
   flowRunsErrorAtom,
   flowRunsLoadingAtom,
   flowRunsPaginationAtom,
+  flowSampledInfoAtom,
   flowSearchActiveAtom,
   flowSearchDraftAtom,
   flowTriggerBranchAtom,
   flowTriggerCommentAtom,
   flowTriggerErrorAtom,
+  flowTriggerOpenAtom,
+  flowTriggerPipelineIdAtom,
   flowTriggerSubmittingAtom,
   formatDuration,
   formatTriggerMode,
   getFlowStatusMeta,
   goToFlowRunsPage,
+  isFlowActiveStatus,
+  isFlowFailedStatus,
   loadFlowPipelines,
   loadPipelineRuns,
   openPipelineRunDetail,
+  resetFlowFilters,
   selectFlowPipeline,
   selectFlowStatusFilter,
   triggerSelectedPipeline
 } from '../flow-state'
-import { copyFeedbackAtom, normalizePrefs, openReauth, prefsAtom } from '../panel-state'
+import { normalizePrefs, prefsAtom } from '../panel-state'
 import type { FlowStatusFilter } from '../protocol'
+import { ErrorCallout, LoadingBar, PaginationBar } from './shared'
 
+const ALL_PIPELINES_VALUE = '__all__'
 const EMPTY_PIPELINE_VALUE = '__empty__'
+const MAX_PIPELINE_OPTIONS = 498
 
 const STATUS_FILTERS: readonly { value: FlowStatusFilter; label: string }[] = [
   { value: 'all', label: '全部' },
@@ -70,16 +79,24 @@ export function FlowView() {
   const pagination = read(flowRunsPaginationAtom)
   const runsLoading = read(flowRunsLoadingAtom)
   const runsError = read(flowRunsErrorAtom)
+  const sampledInfo = read(flowSampledInfoAtom)
 
+  const triggerOpen = read(flowTriggerOpenAtom)
+  const triggerPipelineId = read(flowTriggerPipelineIdAtom)
   const triggerBranch = read(flowTriggerBranchAtom)
   const triggerComment = read(flowTriggerCommentAtom)
   const triggerSubmitting = read(flowTriggerSubmittingAtom)
   const triggerError = read(flowTriggerErrorAtom)
-  const feedback = read(copyFeedbackAtom)
 
-  const pipelineOptions =
+  const pipelineNameById = new Map<string, string>()
+  for (const p of pipelines) pipelineNameById.set(p.id, p.name)
+
+  const pipelineOptions: { value: string; label: string; disabled?: boolean }[] =
     pipelines.length > 0
-      ? pipelines.slice(0, 499).map((p) => ({ value: p.id, label: p.name }))
+      ? [
+          { value: ALL_PIPELINES_VALUE, label: '全部流水线' },
+          ...pipelines.slice(0, MAX_PIPELINE_OPTIONS).map((p) => ({ value: p.id, label: p.name }))
+        ]
       : [
           {
             value: EMPTY_PIPELINE_VALUE,
@@ -88,27 +105,38 @@ export function FlowView() {
           }
         ]
   const selectedPipelineValue =
-    pipelines.length > 0 && pipelineOptions.some((o) => o.value === prefs.flowPipelineId)
-      ? (prefs.flowPipelineId as string)
-      : pipelineOptions[0].value
-  const selectedPipelineName =
-    pipelines.find((p) => p.id === selectedPipelineValue)?.name ?? '流水线'
+    pipelines.length === 0
+      ? EMPTY_PIPELINE_VALUE
+      : prefs.flowPipelineId && pipelineOptions.some((o) => o.value === prefs.flowPipelineId)
+        ? prefs.flowPipelineId
+        : ALL_PIPELINES_VALUE
+  const isAllPipelines = selectedPipelineValue === ALL_PIPELINES_VALUE
+  const selectedPipelineName = !isAllPipelines
+    ? (pipelineNameById.get(selectedPipelineValue) ?? selectedPipelineValue)
+    : null
 
-  const totalText =
-    typeof pagination.total === 'number'
-      ? `第 ${pagination.page}${pagination.totalPages ? ` / ${pagination.totalPages}` : ''} 页 · 共 ${pagination.total} 次`
-      : `第 ${pagination.page} 页`
+  const triggerPipelineOptions =
+    pipelines.length > 0
+      ? pipelines.slice(0, MAX_PIPELINE_OPTIONS).map((p) => ({ value: p.id, label: p.name }))
+      : [{ value: EMPTY_PIPELINE_VALUE, label: '暂无可用流水线', disabled: true }]
+  const effectiveTriggerPipelineValue =
+    pipelines.length > 0 && triggerPipelineOptions.some((o) => o.value === triggerPipelineId)
+      ? triggerPipelineId
+      : triggerPipelineOptions[0].value
+
+  const hasPendingSearch = searchDraft.trim() !== searchActive
+  const hasActiveFilters = prefs.flowStatusFilter !== 'all' || Boolean(searchActive)
 
   return (
     <Stack gap="sm">
-      {feedback ? (
-        <Callout
-          tone={feedback.kind === 'success' ? 'success' : 'danger'}
-          icon={feedback.kind === 'success' ? 'check' : 'error'}
-        >
-          {feedback.text}
-        </Callout>
-      ) : null}
+      <Select
+        label="选择流水线"
+        labelHidden
+        value={selectedPipelineValue}
+        options={pipelineOptions}
+        disabled={pipelines.length === 0}
+        onChange={selectFlowPipeline}
+      />
 
       <Row gap="xs" align="center">
         <Box grow>
@@ -122,60 +150,112 @@ export function FlowView() {
             onSubmit={(val) => applyFlowSearch(val)}
           />
         </Box>
-        <IconButton icon="search" label="搜索流水线" variant="outline" size="sm" onPress={() => applyFlowSearch()} />
+        <IconButton
+          icon="search"
+          label="搜索流水线"
+          tooltip="执行搜索"
+          variant={hasPendingSearch ? 'solid' : 'ghost'}
+          tone={hasPendingSearch ? 'accent' : 'neutral'}
+          size="sm"
+          onPress={() => applyFlowSearch()}
+        />
         {searchDraft || searchActive ? (
-          <IconButton icon="close" label="清除流水线搜索" variant="ghost" size="sm" onPress={clearFlowSearch} />
+          <IconButton
+            icon="close"
+            label="清除流水线搜索"
+            tooltip="清除搜索"
+            variant="ghost"
+            size="sm"
+            onPress={clearFlowSearch}
+          />
         ) : null}
       </Row>
 
-      {pipelinesError ? (
-        <Callout tone="danger" title="加载流水线失败" icon="error">
-          <Stack gap="xs">
-            <Text size="sm">{pipelinesError.message}</Text>
-            <Row gap="xs">
-              <Button size="sm" variant="outline" onPress={() => void loadFlowPipelines()}>
-                重试
-              </Button>
-              {pipelinesError.code === 'unauthorized' ? (
-                <Button size="sm" variant="solid" tone="accent" onPress={openReauth}>
-                  重新填写令牌
-                </Button>
-              ) : null}
-            </Row>
-          </Stack>
-        </Callout>
+      {searchActive ? (
+        <Row gap="xs" wrap align="center">
+          <Button size="xs" variant="outline" icon="close" onPress={clearFlowSearch}>
+            {`流水线筛选: ${searchActive}`}
+          </Button>
+        </Row>
       ) : null}
 
-      <Select
-        label="选择流水线"
-        labelHidden
-        value={selectedPipelineValue}
-        options={pipelineOptions}
-        disabled={pipelines.length === 0}
-        onChange={selectFlowPipeline}
-      />
+      {pipelinesError ? (
+        <ErrorCallout
+          title="加载流水线失败"
+          error={pipelinesError}
+          onRetry={() => void loadFlowPipelines()}
+        />
+      ) : null}
+
+      <Box direction="row" background="muted" radius="md" padding="xs" gap="xs" wrap align="center">
+        {STATUS_FILTERS.map((opt) => {
+          const active = prefs.flowStatusFilter === opt.value
+          return (
+            <Button
+              key={opt.value}
+              size="xs"
+              variant={active ? 'solid' : 'ghost'}
+              tone={active ? 'accent' : 'neutral'}
+              onPress={() => selectFlowStatusFilter(opt.value)}
+            >
+              {opt.label}
+            </Button>
+          )
+        })}
+      </Box>
 
       {pipelines.length > 0 ? (
-        <Collapsible title="手动触发运行" defaultOpen={false}>
+        <Collapsible
+          title="手动触发运行"
+          open={triggerOpen}
+          onChange={(open) => set(flowTriggerOpenAtom, open)}
+        >
           <Stack gap="xs">
             {triggerError ? (
               <Callout tone="danger" title="触发失败" icon="error">
                 {triggerError}
               </Callout>
             ) : null}
+            {isAllPipelines ? (
+              <Select
+                label="目标流水线"
+                value={effectiveTriggerPipelineValue}
+                options={triggerPipelineOptions}
+                disabled={triggerSubmitting}
+                onChange={(val) => {
+                  if (val && val !== EMPTY_PIPELINE_VALUE) {
+                    set(flowTriggerPipelineIdAtom, val)
+                    if (triggerError) set(flowTriggerErrorAtom, null)
+                  }
+                }}
+              />
+            ) : selectedPipelineName ? (
+              <Row gap="xs" align="center" wrap>
+                <Text size="xs" muted>
+                  目标流水线：
+                </Text>
+                <Badge tone="accent">{selectedPipelineName}</Badge>
+              </Row>
+            ) : null}
             <Input
               label="运行分支（可选）"
               placeholder="留空则使用流水线默认分支"
               value={triggerBranch}
               disabled={triggerSubmitting}
-              onChange={(val) => set(flowTriggerBranchAtom, val)}
+              onChange={(val) => {
+                set(flowTriggerBranchAtom, val)
+                if (triggerError) set(flowTriggerErrorAtom, null)
+              }}
             />
             <Input
               label="备注（可选）"
               placeholder="本次运行的说明…"
               value={triggerComment}
               disabled={triggerSubmitting}
-              onChange={(val) => set(flowTriggerCommentAtom, val)}
+              onChange={(val) => {
+                set(flowTriggerCommentAtom, val)
+                if (triggerError) set(flowTriggerErrorAtom, null)
+              }}
             />
             <Row gap="sm" align="center">
               <Button
@@ -194,29 +274,16 @@ export function FlowView() {
         </Collapsible>
       ) : null}
 
-      <Row gap="xs" wrap align="center">
-        {STATUS_FILTERS.map((opt) => (
-          <Button
-            key={opt.value}
-            size="xs"
-            variant={prefs.flowStatusFilter === opt.value ? 'solid' : 'outline'}
-            tone={prefs.flowStatusFilter === opt.value ? 'accent' : 'neutral'}
-            onPress={() => selectFlowStatusFilter(opt.value)}
-          >
-            {opt.label}
-          </Button>
-        ))}
-      </Row>
-
       {runsError ? (
-        <Callout tone="danger" title="加载运行记录失败" icon="error">
-          <Stack gap="xs">
-            <Text size="sm">{runsError.message}</Text>
-            <Button size="sm" variant="outline" onPress={() => void loadPipelineRuns()}>
-              重试
-            </Button>
-          </Stack>
-        </Callout>
+        <ErrorCallout
+          title="加载运行记录失败"
+          error={runsError}
+          onRetry={() => void loadPipelineRuns()}
+        />
+      ) : null}
+
+      {(pipelinesLoading || runsLoading) && runs.length > 0 ? (
+        <LoadingBar label="正在更新运行记录" />
       ) : null}
 
       {(pipelinesLoading || runsLoading) && runs.length === 0 ? (
@@ -231,26 +298,56 @@ export function FlowView() {
           icon="rocket"
           title="没有可查看的流水线"
           description="请确认令牌已开通「流水线（Flow）」权限，或清除搜索词后重试。"
-        />
+        >
+          {searchActive ? (
+            <Button size="xs" variant="outline" onPress={clearFlowSearch}>
+              清除搜索
+            </Button>
+          ) : null}
+        </EmptyState>
       ) : null}
 
       {!runsLoading && !runsError && pipelines.length > 0 && runs.length === 0 ? (
         <EmptyState
           icon="activity"
           title="暂无运行记录"
-          description="可切换状态筛选，或展开上方「手动触发运行」启动一次构建。"
-        />
+          description={
+            hasActiveFilters
+              ? '当前筛选条件下没有运行记录，可重置筛选或手动触发一次运行。'
+              : '可展开上方「手动触发运行」启动一次构建。'
+          }
+        >
+          {hasActiveFilters ? (
+            <Button size="xs" variant="outline" onPress={resetFlowFilters}>
+              重置筛选
+            </Button>
+          ) : null}
+        </EmptyState>
+      ) : null}
+
+      {isAllPipelines && sampledInfo ? (
+        <Text size="xs" muted>
+          {`当前共 ${sampledInfo.total} 条流水线，全部视图已汇总前 ${sampledInfo.sampled} 条的近期运行记录；可搜索或选择单条流水线查看完整历史。`}
+        </Text>
       ) : null}
 
       {runs.length > 0 ? (
         <Stack gap="xs">
           {runs.map((run) => {
             const meta = getFlowStatusMeta(run.status)
+            const runPipelineName =
+              run.pipelineName || pipelineNameById.get(run.pipelineId) || `流水线 ${run.pipelineId}`
+            const failed = isFlowFailedStatus(run.status)
+            const active = isFlowActiveStatus(run.status)
+            const borderTone = failed ? 'danger' : active ? 'accent' : true
+            const hasStartTime =
+              typeof run.startTime === 'number' && Number.isFinite(run.startTime)
+
             return (
               <Box
-                key={run.runId}
-                border
-                radius="sm"
+                key={`${run.pipelineId}:${run.runId}`}
+                border={borderTone}
+                radius="md"
                 padding="sm"
                 background="card"
                 gap="xs"
@@ -259,35 +356,49 @@ export function FlowView() {
                   <Row gap="xs" align="center" wrap>
                     <Code>{`#${run.runId}`}</Code>
                     <Badge tone={meta.tone}>{meta.label}</Badge>
-                    <Text size="xs" muted>
-                      {formatTriggerMode(run.triggerMode)}
-                    </Text>
+                    {run.triggerMode !== null ? (
+                      <Text size="xs" muted>
+                        {formatTriggerMode(run.triggerMode)}
+                      </Text>
+                    ) : null}
                   </Row>
-                  <Text size="xs" muted>
-                    {formatDuration(run.startTime, run.endTime)}
-                  </Text>
+                  {active && !run.endTime && hasStartTime ? (
+                    <Text size="xs" muted>
+                      <RelativeTime at={run.startTime!} format="duration" muted />
+                    </Text>
+                  ) : (
+                    <Text size="xs" muted>
+                      {formatDuration(run.startTime, run.endTime)}
+                    </Text>
+                  )}
                 </Row>
 
-                <Link
-                  onPress={() =>
-                    void openPipelineRunDetail(run.pipelineId, run.runId, selectedPipelineName)
-                  }
-                >
-                  {`${selectedPipelineName} #${run.runId}`}
-                </Link>
-
-                <Row gap="sm" align="center" wrap>
-                  {run.creator ? (
-                    <Text size="xs" muted>
-                      {`触发人：${run.creator}`}
-                    </Text>
-                  ) : null}
-                  {typeof run.startTime === 'number' && Number.isFinite(run.startTime) ? (
-                    <Text size="xs" muted>
-                      开始于 <RelativeTime at={run.startTime} format="short" muted />
-                    </Text>
-                  ) : null}
+                <Row align="start">
+                  <Link
+                    onPress={() =>
+                      void openPipelineRunDetail(run.pipelineId, run.runId, runPipelineName)
+                    }
+                  >
+                    {`${runPipelineName} #${run.runId}`}
+                  </Link>
                 </Row>
+
+                {run.creator || hasStartTime ? (
+                  <Row justify="between" align="center" gap="xs">
+                    <Box grow>
+                      {run.creator ? (
+                        <Text size="xs" muted truncate>
+                          {run.creator}
+                        </Text>
+                      ) : null}
+                    </Box>
+                    {hasStartTime ? (
+                      <Text size="xs" muted>
+                        <RelativeTime at={run.startTime!} format="short" muted />
+                      </Text>
+                    ) : null}
+                  </Row>
+                ) : null}
               </Box>
             )
           })}
@@ -295,27 +406,12 @@ export function FlowView() {
       ) : null}
 
       {runs.length > 0 || pagination.page > 1 ? (
-        <Row justify="between" align="center" gap="xs">
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={runsLoading || pagination.page <= 1}
-            onPress={() => goToFlowRunsPage(pagination.page - 1)}
-          >
-            上一页
-          </Button>
-          <Text size="xs" muted>
-            {totalText}
-          </Text>
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={runsLoading || !pagination.hasNextPage}
-            onPress={() => goToFlowRunsPage(pagination.nextPage ?? pagination.page + 1)}
-          >
-            下一页
-          </Button>
-        </Row>
+        <PaginationBar
+          pagination={pagination}
+          loading={runsLoading}
+          unit="次"
+          onPageChange={goToFlowRunsPage}
+        />
       ) : null}
     </Stack>
   )

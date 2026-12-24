@@ -138,7 +138,8 @@ const mockFlowRuns: FlowPipelineRunSummary[] = [
 const baseConnectedHost = (
   viewMode: 'list' | 'table' | 'grouped' = 'list',
   onlyWithWorkspace = false,
-  activeModule: PanelModule = 'workitems'
+  activeModule: PanelModule = 'workitems',
+  flowPipelineId: string | null = 'pipe-1'
 ) => ({
   settings: { organizationId: 'org-demo', pageSize: 20 },
   secrets: { 'yunxiao.pat': 'demo-token-placeholder' },
@@ -164,7 +165,7 @@ const baseConnectedHost = (
       codeupRepoId: 'repo-1',
       codeupState: 'opened',
       codeupRole: 'all',
-      flowPipelineId: 'pipe-1',
+      flowPipelineId,
       flowStatusFilter: 'all'
     },
     'yunxiao.workspaceLinks': {
@@ -369,7 +370,8 @@ export default defineCheck({
   'connected-table': baseConnectedHost('table'),
   'connected-grouped': baseConnectedHost('grouped'),
   'codeup-pr-list': baseConnectedHost('list', false, 'pr'),
-  'flow-pipeline-list': baseConnectedHost('list', false, 'pipelines'),
+  'flow-pipeline-list': baseConnectedHost('list', false, 'pipelines', 'pipe-1'),
+  'flow-all-pipelines': baseConnectedHost('list', false, 'pipelines', null),
   'empty-list': {
     ...baseConnectedHost('list'),
     requests: {

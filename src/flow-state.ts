@@ -34,7 +34,10 @@ export const flowRunsPaginationAtom = atom<PaginationMeta>(EMPTY_PAGINATION)
 export const flowRunsPageAtom = atom<number>(1)
 export const flowRunsLoadingAtom = atom<boolean>(false)
 export const flowRunsErrorAtom = atom<YunxiaoError | null>(null)
+export const flowSampledInfoAtom = atom<{ sampled: number; total: number } | null>(null)
 
+export const flowTriggerOpenAtom = atom<boolean>(false)
+export const flowTriggerPipelineIdAtom = atom<string>('')
 export const flowTriggerBranchAtom = atom<string>('')
 export const flowTriggerCommentAtom = atom<string>('')
 export const flowTriggerSubmittingAtom = atom<boolean>(false)
@@ -44,18 +47,58 @@ export const activeRunKeyAtom = atom<{ pipelineId: string; runId: string; pipeli
 export const flowRunDetailAtom = atom<FlowPipelineRunDetail | null>(null)
 export const flowRunDetailLoadingAtom = atom<boolean>(false)
 export const flowRunDetailErrorAtom = atom<YunxiaoError | null>(null)
+export const flowAutoRefreshAtom = atom<boolean>(false)
 
 export const activeLogJobIdAtom = atom<string | null>(null)
 export const flowJobLogAtom = atom<FlowJobLog | null>(null)
 export const flowJobLogLoadingAtom = atom<boolean>(false)
 export const flowJobLogErrorAtom = atom<string | null>(null)
 export const flowJobActionBusyAtom = atom<string | null>(null)
+export const flowConfirmStopJobIdAtom = atom<string | null>(null)
 
 let flowRunSeq = 0
 let pipelinesReqSeq = 0
 let runsReqSeq = 0
 let runDetailReqSeq = 0
 let jobLogReqSeq = 0
+let autoRefreshTimer: ReturnType<typeof setInterval> | null = null
+let flowPanelVisible = true
+
+export function setFlowPanelVisible(visible: boolean): void {
+  flowPanelVisible = visible
+}
+
+export function stopFlowAutoRefresh(): void {
+  if (autoRefreshTimer !== null) {
+    clearInterval(autoRefreshTimer)
+    autoRefreshTimer = null
+  }
+  set(flowAutoRefreshAtom, false)
+}
+
+export function toggleFlowAutoRefresh(enabled: boolean): void {
+  if (autoRefreshTimer !== null) {
+    clearInterval(autoRefreshTimer)
+    autoRefreshTimer = null
+  }
+  set(flowAutoRefreshAtom, enabled)
+  if (!enabled) return
+  const timer = setInterval(() => {
+    if (
+      !flowPanelVisible ||
+      !read(flowAutoRefreshAtom) ||
+      !read(activeRunKeyAtom) ||
+      read(flowRunDetailLoadingAtom)
+    ) {
+      return
+    }
+    refreshPipelineRunDetail()
+  }, 10000)
+  if (typeof timer === 'object' && timer !== null && 'unref' in timer && typeof timer.unref === 'function') {
+    timer.unref()
+  }
+  autoRefreshTimer = timer
+}
 
 export function resetFlowLifecycle(): void {
   flowRunSeq += 1
@@ -63,22 +106,38 @@ export function resetFlowLifecycle(): void {
   runsReqSeq = 0
   runDetailReqSeq = 0
   jobLogReqSeq = 0
+  stopFlowAutoRefresh()
 }
 
 export function clearFlowState(): void {
   flowRunSeq += 1
+  stopFlowAutoRefresh()
   set(flowLoadedAtom, false)
   set(flowPipelinesAtom, [])
   set(flowPipelinesErrorAtom, null)
   set(flowRunsAtom, [])
   set(flowRunsPaginationAtom, EMPTY_PAGINATION)
   set(flowRunsErrorAtom, null)
+  set(flowSampledInfoAtom, null)
+  set(flowTriggerOpenAtom, false)
+  set(flowTriggerPipelineIdAtom, '')
   set(activeRunKeyAtom, null)
   set(flowRunDetailAtom, null)
   set(flowRunDetailErrorAtom, null)
   set(activeLogJobIdAtom, null)
   set(flowJobLogAtom, null)
   set(flowJobLogErrorAtom, null)
+  set(flowConfirmStopJobIdAtom, null)
+}
+
+export function isFlowActiveStatus(status: string): boolean {
+  const s = status.toUpperCase()
+  return s === 'RUNNING' || s === 'WAITING'
+}
+
+export function isFlowFailedStatus(status: string): boolean {
+  const s = status.toUpperCase()
+  return s === 'FAIL' || s === 'FAILED' || s === 'CANCELED' || s === 'STOPPED'
 }
 
 export function getFlowStatusMeta(status: string): { label: string; tone: Tone } {
@@ -126,9 +185,7 @@ export async function loadFlowPipelines(): Promise<void> {
   try {
     const activeSearch = read(flowSearchActiveAtom)
     const res = await plugin.request('flow.listPipelines', {
-      ...(activeSearch ? { search: activeSearch } : {}),
-      page: 1,
-      perPage: 30
+      ...(activeSearch ? { search: activeSearch } : {})
     })
     if (runId !== flowRunSeq || seq !== pipelinesReqSeq) return
     set(flowPipelinesLoadingAtom, false)
@@ -148,15 +205,20 @@ export async function loadFlowPipelines(): Promise<void> {
     const exists = cur.flowPipelineId
       ? res.data.items.some((p) => p.id === cur.flowPipelineId)
       : false
-    const chosenId = exists ? cur.flowPipelineId : (res.data.items[0]?.id ?? null)
+    const chosenId = exists ? cur.flowPipelineId : null
     if (chosenId !== cur.flowPipelineId) {
       patchPrefs({ flowPipelineId: chosenId })
     }
-    if (chosenId) {
+    const curTriggerId = read(flowTriggerPipelineIdAtom)
+    if (!curTriggerId || !res.data.items.some((p) => p.id === curTriggerId)) {
+      set(flowTriggerPipelineIdAtom, chosenId ?? res.data.items[0]?.id ?? '')
+    }
+    if (res.data.items.length > 0) {
       await loadPipelineRuns(1)
     } else {
       set(flowRunsAtom, [])
       set(flowRunsPaginationAtom, EMPTY_PAGINATION)
+      set(flowSampledInfoAtom, null)
     }
   } catch (err) {
     if (runId !== flowRunSeq || seq !== pipelinesReqSeq) return
@@ -171,9 +233,11 @@ export async function loadFlowPipelines(): Promise<void> {
 
 export async function loadPipelineRuns(targetPage?: number): Promise<void> {
   const pipelineId = getPrefs().flowPipelineId
-  if (!pipelineId) {
+  const pipelines = read(flowPipelinesAtom)
+  if (!pipelineId && pipelines.length === 0) {
     set(flowRunsAtom, [])
     set(flowRunsPaginationAtom, EMPTY_PAGINATION)
+    set(flowSampledInfoAtom, null)
     return
   }
   const runId = flowRunSeq
@@ -186,6 +250,7 @@ export async function loadPipelineRuns(targetPage?: number): Promise<void> {
   try {
     const res = await plugin.request('flow.listPipelineRuns', {
       pipelineId,
+      ...(pipelineId ? {} : { pipelineIds: pipelines.map((p) => p.id) }),
       status: getPrefs().flowStatusFilter,
       page,
       perPage: 15
@@ -200,6 +265,19 @@ export async function loadPipelineRuns(targetPage?: number): Promise<void> {
     set(flowRunsAtom, res.data.items)
     set(flowRunsPaginationAtom, res.data.pagination)
     set(flowRunsPageAtom, res.data.pagination.page)
+    if (
+      !pipelineId &&
+      typeof res.data.sampledPipelines === 'number' &&
+      typeof res.data.totalPipelines === 'number' &&
+      res.data.totalPipelines > res.data.sampledPipelines
+    ) {
+      set(flowSampledInfoAtom, {
+        sampled: res.data.sampledPipelines,
+        total: res.data.totalPipelines
+      })
+    } else {
+      set(flowSampledInfoAtom, null)
+    }
   } catch (err) {
     if (runId !== flowRunSeq || seq !== runsReqSeq) return
     set(flowRunsLoadingAtom, false)
@@ -225,8 +303,15 @@ export function refreshFlow(): void {
 
 export function selectFlowPipeline(pipelineId: string): void {
   if (!pipelineId || pipelineId === '__empty__') return
-  if (getPrefs().flowPipelineId === pipelineId) return
-  patchPrefs({ flowPipelineId: pipelineId })
+  const nextId = pipelineId === '__all__' ? null : pipelineId
+  if (getPrefs().flowPipelineId === nextId) return
+  set(flowRunsAtom, [])
+  set(flowRunsPaginationAtom, EMPTY_PAGINATION)
+  set(flowSampledInfoAtom, null)
+  patchPrefs({ flowPipelineId: nextId })
+  if (nextId) {
+    set(flowTriggerPipelineIdAtom, nextId)
+  }
   void loadPipelineRuns(1)
 }
 
@@ -234,6 +319,18 @@ export function selectFlowStatusFilter(status: FlowStatusFilter): void {
   if (getPrefs().flowStatusFilter === status) return
   patchPrefs({ flowStatusFilter: status })
   void loadPipelineRuns(1)
+}
+
+export function resetFlowFilters(): void {
+  const hadSearch = Boolean(read(flowSearchActiveAtom))
+  set(flowSearchDraftAtom, '')
+  set(flowSearchActiveAtom, '')
+  patchPrefs({ flowStatusFilter: 'all' })
+  if (hadSearch) {
+    void loadFlowPipelines()
+  } else {
+    void loadPipelineRuns(1)
+  }
 }
 
 export function applyFlowSearch(override?: string): void {
@@ -259,7 +356,9 @@ export function goToFlowRunsPage(nextPage: number): void {
 }
 
 export async function triggerSelectedPipeline(): Promise<void> {
-  const pipelineId = getPrefs().flowPipelineId
+  const pipelineId =
+    getPrefs().flowPipelineId ??
+    (read(flowTriggerPipelineIdAtom) || read(flowPipelinesAtom)[0]?.id || '')
   if (!pipelineId) return
   const runId = flowRunSeq
   set(flowTriggerSubmittingAtom, true)
@@ -299,13 +398,27 @@ export async function openPipelineRunDetail(
 ): Promise<void> {
   const runId = flowRunSeq
   const seq = ++runDetailReqSeq
+  const prevKey = read(activeRunKeyAtom)
+  const prevDetail = read(flowRunDetailAtom)
+  const isSameRun = Boolean(
+    prevKey &&
+      prevKey.pipelineId === pipelineId &&
+      prevKey.runId === pipelineRunId &&
+      prevDetail?.runId === pipelineRunId
+  )
+  const wasActive = isSameRun && prevDetail ? isFlowActiveStatus(prevDetail.status) : false
+
   set(activeRunKeyAtom, { pipelineId, runId: pipelineRunId, pipelineName })
   set(flowRunDetailLoadingAtom, true)
   set(flowRunDetailErrorAtom, null)
-  set(flowRunDetailAtom, null)
-  set(activeLogJobIdAtom, null)
-  set(flowJobLogAtom, null)
-  set(flowJobLogErrorAtom, null)
+  if (!isSameRun) {
+    stopFlowAutoRefresh()
+    set(flowRunDetailAtom, null)
+    set(activeLogJobIdAtom, null)
+    set(flowJobLogAtom, null)
+    set(flowJobLogErrorAtom, null)
+    set(flowConfirmStopJobIdAtom, null)
+  }
 
   try {
     const res = await plugin.request('flow.getPipelineRunDetail', {
@@ -320,6 +433,14 @@ export async function openPipelineRunDetail(
       return
     }
     set(flowRunDetailAtom, res.data)
+    if (wasActive && read(flowAutoRefreshAtom) && !isFlowActiveStatus(res.data.status)) {
+      stopFlowAutoRefresh()
+      void loadPipelineRuns(read(flowRunsPageAtom))
+      showFeedback(
+        res.data.status.toUpperCase() === 'SUCCESS' ? 'success' : 'error',
+        `流水线 #${res.data.runId} 已结束：${getFlowStatusMeta(res.data.status).label}`
+      )
+    }
   } catch (err) {
     if (runId !== flowRunSeq || seq !== runDetailReqSeq) return
     set(flowRunDetailLoadingAtom, false)
@@ -339,12 +460,14 @@ export function refreshPipelineRunDetail(): void {
 export function closePipelineRunDetail(): void {
   runDetailReqSeq += 1
   jobLogReqSeq += 1
+  stopFlowAutoRefresh()
   set(activeRunKeyAtom, null)
   set(flowRunDetailAtom, null)
   set(flowRunDetailErrorAtom, null)
   set(activeLogJobIdAtom, null)
   set(flowJobLogAtom, null)
   set(flowJobLogErrorAtom, null)
+  set(flowConfirmStopJobIdAtom, null)
 }
 
 export function closePipelineJobLog(): void {
@@ -368,10 +491,13 @@ export async function loadPipelineJobLog(jobId: string): Promise<string | null> 
   if (!key) return null
   const runId = flowRunSeq
   const seq = ++jobLogReqSeq
+  const isSameJob = read(activeLogJobIdAtom) === jobId && read(flowJobLogAtom) !== null
   set(activeLogJobIdAtom, jobId)
   set(flowJobLogLoadingAtom, true)
   set(flowJobLogErrorAtom, null)
-  set(flowJobLogAtom, null)
+  if (!isSameJob) {
+    set(flowJobLogAtom, null)
+  }
   try {
     const res = await plugin.request('flow.getPipelineJobLog', {
       pipelineId: key.pipelineId,
@@ -426,6 +552,7 @@ export async function stopFlowJob(jobId: string): Promise<void> {
   const key = read(activeRunKeyAtom)
   if (!key) return
   const runId = flowRunSeq
+  set(flowConfirmStopJobIdAtom, null)
   set(flowJobActionBusyAtom, jobId)
   try {
     const res = await plugin.request('flow.stopPipelineJob', {

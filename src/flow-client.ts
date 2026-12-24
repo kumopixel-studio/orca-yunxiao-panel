@@ -17,6 +17,7 @@ import {
   computePaginationMeta,
   createYunxiaoTransport,
   extractArray,
+  parseIntHeader,
   parseTimestamp,
   YunxiaoApiError,
   type YunxiaoClientOptions
@@ -134,6 +135,62 @@ export function createFlowClient(options: YunxiaoClientOptions = {}) {
           headers
         })
         return { items, pagination }
+      } catch (err) {
+        mapFlowForbidden(err, '查看流水线列表（需要流水线只读权限）')
+      }
+    },
+
+    async listAllPipelines(
+      orgId: string,
+      token: string,
+      params: { search?: string; signal?: AbortSignal } = {}
+    ): Promise<{ items: FlowPipeline[]; pagination: PaginationMeta }> {
+      const perPage = 30
+      const maxPages = 5
+      const items: FlowPipeline[] = []
+      const seen = new Set<string>()
+      let lastTotal: number | null = null
+
+      try {
+        for (let page = 1; page <= maxPages; page += 1) {
+          const qs = buildQueryString({
+            page,
+            perPage,
+            pipelineName: params.search?.trim() || undefined
+          })
+          const { body, headers } = await requestJson(
+            `/oapi/v1/flow/organizations/${enc(orgId)}/pipelines${qs}`,
+            { method: 'GET', token, signal: params.signal }
+          )
+          const rawList = extractArray(body)
+          for (const entry of rawList) {
+            const pipe = normalizePipeline(entry)
+            if (pipe && !seen.has(pipe.id)) {
+              seen.add(pipe.id)
+              items.push(pipe)
+            }
+          }
+          const total = parseIntHeader(headers, 'x-total')
+          const totalPages = parseIntHeader(headers, 'x-total-pages')
+          const nextPage = parseIntHeader(headers, 'x-next-page')
+          if (total !== null) lastTotal = total
+          if (rawList.length === 0 || rawList.length < perPage) break
+          if (totalPages !== null && page >= totalPages) break
+          if (total !== null && page * perPage >= total) break
+          if (nextPage !== null && nextPage <= page) break
+        }
+        return {
+          items,
+          pagination: {
+            page: 1,
+            perPage: items.length || perPage,
+            total: lastTotal ?? items.length,
+            totalPages: 1,
+            nextPage: null,
+            hasNextPage: false,
+            hitWindowLimit: false
+          }
+        }
       } catch (err) {
         mapFlowForbidden(err, '查看流水线列表（需要流水线只读权限）')
       }

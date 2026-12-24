@@ -1,7 +1,10 @@
 import {
+  Box,
   Button,
   Callout,
   Card,
+  Collapsible,
+  Field,
   Heading,
   Input,
   read,
@@ -32,7 +35,13 @@ export function ConnectView() {
   const needsReauth = read(needsReauthAtom)
   const wasConfigured = read(configuredAtom)
   const unavailable = protection === 'unavailable'
-  const canSubmit = !unavailable && !connecting && orgId.trim().length > 0 && token.trim().length > 0
+  const trimmedOrg = orgId.trim()
+  const orgFormatWarning =
+    trimmedOrg && (/^https?:\/\//i.test(trimmedOrg) || /\s/.test(trimmedOrg))
+      ? '请填写纯组织 ID（例如 60d54f3d...），不要粘贴完整网址或包含空格。'
+      : undefined
+  const canSubmit =
+    !unavailable && !connecting && !orgFormatWarning && trimmedOrg.length > 0 && token.trim().length > 0
 
   return (
     <Stack gap="md">
@@ -53,7 +62,7 @@ export function ConnectView() {
 
       {needsReauth && !unavailable ? (
         <Callout tone="warning" title="请重新填写令牌" icon="warning">
-          当前令牌无效或已过期。已保留组织 ID 和列表偏好，重新填写有效令牌后即可继续查看。
+          当前令牌无效或已过期。已保留组织 ID 和列表偏好，重新填写有效令牌后即可继续使用。
         </Callout>
       ) : null}
 
@@ -63,26 +72,54 @@ export function ConnectView() {
         </Callout>
       ) : null}
 
-      <Card title="云效中心站凭据" description="使用只读个人访问令牌连接到 openapi-rdc.aliyuncs.com。">
+      <Box border radius="md" padding="sm" background="muted" gap="xs">
+        <Text size="xs" weight="semibold">
+          一站式研发协作面板
+        </Text>
+        <Text size="xs" muted>
+          Projex 工作项 · Codeup 代码 PR · Flow 流水线，深度联动 Orca 工作区与本地 Agent。
+        </Text>
+      </Box>
+
+      <Card
+        title="云效中心站凭据"
+        description="连接至 openapi-rdc.aliyuncs.com。只读令牌即可浏览，按需开通写权限与 Codeup / Flow 权限。"
+      >
         <Stack gap="sm">
-          <Input
-            label="组织 ID"
-            placeholder="例如 60d54f3d..."
-            value={orgId}
-            disabled={unavailable || connecting}
-            onChange={(value) => set(orgIdInputAtom, value)}
-          />
-          <Input
-            label="个人访问令牌"
-            type="password"
-            placeholder="输入 pt-... 只读访问令牌"
-            value={token}
-            disabled={unavailable || connecting}
-            onChange={(value) => set(tokenInputAtom, value)}
-            onSubmit={() => {
-              if (canSubmit) void connect()
-            }}
-          />
+          <Field label="组织 ID" required error={orgFormatWarning}>
+            <Input
+              label="组织 ID"
+              labelHidden
+              placeholder="例如 60d54f3d..."
+              value={orgId}
+              invalid={Boolean(orgFormatWarning)}
+              disabled={unavailable || connecting}
+              onChange={(value) => {
+                set(orgIdInputAtom, value)
+                if (errorMsg) set(connectErrorAtom, null)
+              }}
+              onSubmit={() => {
+                if (canSubmit) void connect()
+              }}
+            />
+          </Field>
+          <Field label="个人访问令牌" required>
+            <Input
+              label="个人访问令牌"
+              labelHidden
+              type="password"
+              placeholder="输入 pt-... 个人访问令牌"
+              value={token}
+              disabled={unavailable || connecting}
+              onChange={(value) => {
+                set(tokenInputAtom, value)
+                if (errorMsg) set(connectErrorAtom, null)
+              }}
+              onSubmit={() => {
+                if (canSubmit) void connect()
+              }}
+            />
+          </Field>
           <Row gap="sm" align="center">
             <Button variant="solid" tone="accent" disabled={!canSubmit} onPress={() => void connect()}>
               连接
@@ -92,8 +129,22 @@ export function ConnectView() {
         </Stack>
       </Card>
 
+      <Collapsible title="如何获取组织 ID 与个人访问令牌？" defaultOpen={false}>
+        <Stack gap="xs">
+          <Text size="xs" muted>
+            1. 组织 ID：登录云效后在「管理后台 → 基本信息」中复制组织 ID（organizationId）。
+          </Text>
+          <Text size="xs" muted>
+            2. 个人访问令牌：在右上角头像「个人设置 → 个人访问令牌」中创建令牌。
+          </Text>
+          <Text size="xs" muted>
+            3. 最小权限建议：组织管理（用户只读）与项目协作（工作项只读）。如需新建/修改工作项、评论、代码 PR 或 Flow 流水线，再按需勾选对应读写权限。
+          </Text>
+        </Stack>
+      </Collapsible>
+
       <Text muted size="xs">
-        建议按最小权限申请令牌：项目协作（工作项只读）与组织管理（用户只读）。令牌通过 Orca 加密存储保存，不会写入日志或界面回显。
+        令牌通过 Orca 加密存储保存，不会写入日志或界面回显。
       </Text>
     </Stack>
   )

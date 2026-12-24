@@ -5,6 +5,7 @@ import {
   Callout,
   Code,
   EmptyState,
+  Grid,
   IconButton,
   Input,
   Link,
@@ -29,20 +30,25 @@ import {
   codeupReposAtom,
   codeupReposErrorAtom,
   codeupReposLoadingAtom,
-  codeupSearchDraftAtom,
   codeupSearchActiveAtom,
+  codeupSearchDraftAtom,
   getCrStatusMeta,
   goToCodeupPage,
+  isCrOpen,
   launchWorkspaceForCr,
   loadChangeRequests,
   loadCodeupRepos,
   openChangeRequestDetail,
+  openCreateChangeRequest,
+  resetCodeupFilters,
   selectCodeupRepo,
   selectCodeupRole,
   selectCodeupState
 } from '../codeup-state'
-import { copyFeedbackAtom, copyTextWithFeedback, normalizePrefs, openReauth, prefsAtom } from '../panel-state'
+import { copyTextWithFeedback, normalizePrefs, openReauth, prefsAtom } from '../panel-state'
 import type { CodeupRoleFilter, CodeupStateFilter } from '../protocol'
+import { isSafeExternalUrl } from '../task-actions'
+import { ErrorCallout, LoadingBar, openSafeExternalUrl, PaginationBar } from './shared'
 
 const ALL_REPOS_VALUE = '__all__'
 const MAX_REPO_OPTIONS = 498
@@ -55,10 +61,23 @@ const STATE_OPTIONS: readonly { value: CodeupStateFilter; label: string }[] = [
 ]
 
 const ROLE_OPTIONS: readonly { value: CodeupRoleFilter; label: string }[] = [
-  { value: 'all', label: '全部' },
+  { value: 'all', label: '全部视角' },
   { value: 'authored', label: '我创建的' },
   { value: 'reviewing', label: '待我评审' }
 ]
+
+const STATE_LABELS: Record<CodeupStateFilter, string> = {
+  opened: '开启中',
+  merged: '已合并',
+  closed: '已关闭',
+  all: '全部状态'
+}
+
+const ROLE_LABELS: Record<CodeupRoleFilter, string> = {
+  all: '全部视角',
+  authored: '我创建的',
+  reviewing: '待我评审'
+}
 
 export function CodeupView() {
   const prefs = normalizePrefs(read(prefsAtom))
@@ -73,7 +92,6 @@ export function CodeupView() {
   const error = read(codeupListErrorAtom)
   const searchDraft = read(codeupSearchDraftAtom)
   const searchActive = read(codeupSearchActiveAtom)
-  const feedback = read(copyFeedbackAtom)
 
   const trimmedRepoFilter = repoFilter.trim().toLowerCase()
   const filteredRepos = trimmedRepoFilter
@@ -101,22 +119,12 @@ export function CodeupView() {
       ? prefs.codeupRepoId
       : ALL_REPOS_VALUE
 
-  const totalText =
-    typeof pagination.total === 'number'
-      ? `第 ${pagination.page}${pagination.totalPages ? ` / ${pagination.totalPages}` : ''} 页 · 共 ${pagination.total} 条`
-      : `第 ${pagination.page} 页`
+  const hasPendingSearch = searchDraft.trim() !== searchActive
+  const hasActiveFilters =
+    prefs.codeupState !== 'opened' || prefs.codeupRole !== 'all' || Boolean(searchActive)
 
   return (
     <Stack gap="sm">
-      {feedback ? (
-        <Callout
-          tone={feedback.kind === 'success' ? 'success' : 'danger'}
-          icon={feedback.kind === 'success' ? 'check' : 'error'}
-        >
-          {feedback.text}
-        </Callout>
-      ) : null}
-
       {reposError ? (
         <Callout tone="warning" title="代码库列表受限" icon="warning">
           <Stack gap="xs">
@@ -135,7 +143,7 @@ export function CodeupView() {
         </Callout>
       ) : null}
 
-      {repos.length > 30 ? (
+      {repos.length > 20 ? (
         <Input
           label="筛选代码库"
           labelHidden
@@ -162,33 +170,22 @@ export function CodeupView() {
         ) : null}
       </Row>
 
-      <Row gap="xs" wrap align="center">
-        {STATE_OPTIONS.map((opt) => (
-          <Button
-            key={opt.value}
-            size="xs"
-            variant={prefs.codeupState === opt.value ? 'solid' : 'outline'}
-            tone={prefs.codeupState === opt.value ? 'accent' : 'neutral'}
-            onPress={() => selectCodeupState(opt.value)}
-          >
-            {opt.label}
-          </Button>
-        ))}
-      </Row>
-
-      <Row gap="xs" wrap align="center">
-        {ROLE_OPTIONS.map((opt) => (
-          <Button
-            key={opt.value}
-            size="xs"
-            variant={prefs.codeupRole === opt.value ? 'solid' : 'outline'}
-            tone={prefs.codeupRole === opt.value ? 'accent' : 'neutral'}
-            onPress={() => selectCodeupRole(opt.value)}
-          >
-            {opt.label}
-          </Button>
-        ))}
-      </Row>
+      <Grid columns={2} gap="xs">
+        <Select
+          label="PR 状态"
+          labelHidden
+          value={prefs.codeupState}
+          options={STATE_OPTIONS}
+          onChange={(val) => selectCodeupState(val as CodeupStateFilter)}
+        />
+        <Select
+          label="PR 视角"
+          labelHidden
+          value={prefs.codeupRole}
+          options={ROLE_OPTIONS}
+          onChange={(val) => selectCodeupRole(val as CodeupRoleFilter)}
+        />
+      </Grid>
 
       <Row gap="xs" align="center">
         <Box grow>
@@ -202,29 +199,69 @@ export function CodeupView() {
             onSubmit={(val) => applyCodeupSearch(val)}
           />
         </Box>
-        <IconButton icon="search" label="搜索 PR" variant="outline" size="sm" onPress={() => applyCodeupSearch()} />
+        <IconButton
+          icon="search"
+          label="搜索 PR"
+          tooltip="执行搜索"
+          variant={hasPendingSearch ? 'solid' : 'ghost'}
+          tone={hasPendingSearch ? 'accent' : 'neutral'}
+          size="sm"
+          onPress={() => applyCodeupSearch()}
+        />
         {searchDraft || searchActive ? (
-          <IconButton icon="close" label="清除 PR 搜索" variant="ghost" size="sm" onPress={clearCodeupSearch} />
+          <IconButton
+            icon="close"
+            label="清除 PR 搜索"
+            tooltip="清除搜索"
+            variant="ghost"
+            size="sm"
+            onPress={clearCodeupSearch}
+          />
         ) : null}
       </Row>
 
-      {error ? (
-        <Callout tone="danger" title="加载合并请求失败" icon="error">
-          <Stack gap="xs">
-            <Text size="sm">{error.message}</Text>
-            <Row gap="xs">
-              <Button size="sm" variant="outline" onPress={() => void loadChangeRequests()}>
-                重试
-              </Button>
-              {error.code === 'unauthorized' ? (
-                <Button size="sm" variant="solid" tone="accent" onPress={openReauth}>
-                  重新填写令牌
-                </Button>
-              ) : null}
-            </Row>
-          </Stack>
-        </Callout>
+      {hasActiveFilters ? (
+        <Row gap="xs" wrap align="center">
+          {prefs.codeupState !== 'opened' ? (
+            <Button
+              size="xs"
+              variant="outline"
+              icon="close"
+              onPress={() => selectCodeupState('opened')}
+            >
+              {`状态: ${STATE_LABELS[prefs.codeupState]}`}
+            </Button>
+          ) : null}
+          {prefs.codeupRole !== 'all' ? (
+            <Button
+              size="xs"
+              variant="outline"
+              icon="close"
+              onPress={() => selectCodeupRole('all')}
+            >
+              {`视角: ${ROLE_LABELS[prefs.codeupRole]}`}
+            </Button>
+          ) : null}
+          {searchActive ? (
+            <Button size="xs" variant="outline" icon="close" onPress={clearCodeupSearch}>
+              {`标题: ${searchActive}`}
+            </Button>
+          ) : null}
+          <Button size="xs" variant="ghost" onPress={resetCodeupFilters}>
+            重置筛选
+          </Button>
+        </Row>
       ) : null}
+
+      {error ? (
+        <ErrorCallout
+          title="加载合并请求失败"
+          error={error}
+          onRetry={() => void loadChangeRequests()}
+        />
+      ) : null}
+
+      {loading && prs.length > 0 ? <LoadingBar label="正在更新合并请求列表" /> : null}
 
       {loading && prs.length === 0 ? (
         <Stack gap="sm">
@@ -237,19 +274,45 @@ export function CodeupView() {
         <EmptyState
           icon="branch"
           title="没有符合条件的合并请求"
-          description="可切换代码库、状态或视角，或点击顶部「新建 PR」发起合并请求。"
-        />
+          description={
+            hasActiveFilters
+              ? '可尝试重置筛选条件或切换代码库。'
+              : '当前筛选下没有合并请求，可发起一个新的 PR。'
+          }
+        >
+          {hasActiveFilters ? (
+            <Button size="xs" variant="outline" onPress={resetCodeupFilters}>
+              重置筛选
+            </Button>
+          ) : (
+            <Button size="xs" variant="solid" tone="accent" icon="add" onPress={openCreateChangeRequest}>
+              新建 PR
+            </Button>
+          )}
+        </EmptyState>
       ) : null}
 
       {prs.length > 0 ? (
         <Stack gap="xs">
           {prs.map((mr) => {
             const statusMeta = getCrStatusMeta(mr.status)
+            const approvedCount = mr.reviewers.filter((r) => {
+              const op = (r.reviewOpinionStatus ?? '').toUpperCase()
+              return op === 'PASS' || op === 'APPROVED'
+            }).length
+            const safeUrl = isSafeExternalUrl(mr.webUrl)
+            const metaParts: string[] = [mr.authorName]
+            if (mr.projectName) metaParts.push(mr.projectName)
+            if (mr.reviewers.length > 0) metaParts.push(`评审 ${approvedCount}/${mr.reviewers.length}`)
+            if (mr.totalCommentCount > 0) metaParts.push(`评论 ${mr.totalCommentCount}`)
+            const hasUpdated =
+              typeof mr.updateTime === 'number' && Number.isFinite(mr.updateTime)
+
             return (
               <Box
                 key={`${mr.projectId}:${mr.localId}`}
-                border
-                radius="sm"
+                border={mr.conflictCheckStatus === 'HAS_CONFLICT' ? 'danger' : true}
+                radius="md"
                 padding="sm"
                 background="card"
                 gap="xs"
@@ -261,6 +324,9 @@ export function CodeupView() {
                     {mr.conflictCheckStatus === 'HAS_CONFLICT' ? (
                       <Badge tone="danger">有冲突</Badge>
                     ) : null}
+                    {isCrOpen(mr.status) && mr.allRequirementsPass === true ? (
+                      <Badge tone="success">卡点通过</Badge>
+                    ) : null}
                     {mr.unResolvedCommentCount > 0 ? (
                       <Badge tone="warning">{`${mr.unResolvedCommentCount} 未解决`}</Badge>
                     ) : null}
@@ -269,6 +335,7 @@ export function CodeupView() {
                     <IconButton
                       icon="branch"
                       label={`从 PR #${mr.localId} 创建工作区`}
+                      tooltip="基于源分支创建工作区"
                       variant="ghost"
                       size="xs"
                       onPress={() => launchWorkspaceForCr(mr)}
@@ -276,33 +343,47 @@ export function CodeupView() {
                     <IconButton
                       icon="copy"
                       label={`复制分支 ${mr.sourceBranch}`}
+                      tooltip="复制源分支名"
                       variant="ghost"
                       size="xs"
                       onPress={() => void copyTextWithFeedback(mr.sourceBranch, `分支：${mr.sourceBranch}`)}
                     />
+                    {safeUrl ? (
+                      <IconButton
+                        icon="open-external"
+                        label={`在浏览器打开 PR #${mr.localId}`}
+                        tooltip="在浏览器打开"
+                        variant="ghost"
+                        size="xs"
+                        onPress={() => void openSafeExternalUrl(safeUrl)}
+                      />
+                    ) : null}
                   </Row>
                 </Row>
 
-                <Link onPress={() => void openChangeRequestDetail(mr.projectId, mr.localId)}>
-                  {mr.title}
-                </Link>
+                <Row align="start">
+                  <Link onPress={() => void openChangeRequestDetail(mr.projectId, mr.localId)}>
+                    {mr.title}
+                  </Link>
+                </Row>
 
-                <Text size="xs" muted truncate>
-                  {`${mr.sourceBranch} → ${mr.targetBranch}`}
-                </Text>
-
-                <Row gap="sm" align="center" wrap>
-                  {mr.projectName ? (
-                    <Text size="xs" muted truncate>
-                      {mr.projectName}
-                    </Text>
-                  ) : null}
+                <Row gap="xs" align="center" wrap>
+                  <Code>{mr.sourceBranch}</Code>
                   <Text size="xs" muted>
-                    {`作者：${mr.authorName}`}
+                    →
                   </Text>
-                  {typeof mr.updateTime === 'number' && Number.isFinite(mr.updateTime) ? (
+                  <Code>{mr.targetBranch}</Code>
+                </Row>
+
+                <Row justify="between" align="center" gap="xs">
+                  <Box grow>
+                    <Text size="xs" muted truncate>
+                      {metaParts.join(' · ')}
+                    </Text>
+                  </Box>
+                  {hasUpdated ? (
                     <Text size="xs" muted>
-                      更新于 <RelativeTime at={mr.updateTime} format="short" muted />
+                      <RelativeTime at={mr.updateTime!} format="short" muted />
                     </Text>
                   ) : null}
                 </Row>
@@ -313,27 +394,12 @@ export function CodeupView() {
       ) : null}
 
       {prs.length > 0 || pagination.page > 1 ? (
-        <Row justify="between" align="center" gap="xs">
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={loading || pagination.page <= 1}
-            onPress={() => goToCodeupPage(pagination.page - 1)}
-          >
-            上一页
-          </Button>
-          <Text size="xs" muted>
-            {totalText}
-          </Text>
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={loading || !pagination.hasNextPage}
-            onPress={() => goToCodeupPage(pagination.nextPage ?? pagination.page + 1)}
-          >
-            下一页
-          </Button>
-        </Row>
+        <PaginationBar
+          pagination={pagination}
+          loading={loading}
+          unit="条"
+          onPageChange={goToCodeupPage}
+        />
       ) : null}
     </Stack>
   )
