@@ -45,17 +45,34 @@ import {
   crReviewCommentAtom,
   crReviewErrorAtom,
   crReviewSubmittingAtom,
+  dismissMergeFollowup,
   formatReviewerOpinion,
   getCrStatusMeta,
   isCrOpen,
+  launchAgentFixCommentsForCr,
   launchAgentReviewForCr,
   launchWorkspaceForCr,
+  mergedCrFollowupAtom,
+  mergeFollowupCommentAtom,
+  mergeFollowupStatusIdAtom,
+  mergeFollowupSubmittingAtom,
   refreshChangeRequestDetail,
+  resolveLinkedWorkitemForCr,
   submitCrComment,
   submitCrMerge,
-  submitCrReview
+  submitCrReview,
+  submitMergeFollowup
 } from '../codeup-state'
-import { copyTextWithFeedback, formatDateTime } from '../panel-state'
+import {
+  copyTextWithFeedback,
+  formatDateTime,
+  getStatusTone,
+  mergeStatusOptions,
+  observedStatusesAtom,
+  openDetail,
+  setActiveModule,
+  workflowStatusesAtom
+} from '../panel-state'
 import type { CodeupMergeType } from '../protocol'
 import { computeDiffStats, isSafeExternalUrl } from '../task-actions'
 import { ErrorCallout, LoadingBar, openSafeExternalUrl, SubViewHeader } from './shared'
@@ -87,6 +104,13 @@ export function ChangeRequestDetailView() {
   const mergeConfirm = read(crMergeConfirmAtom)
   const mergeSubmitting = read(crMergeSubmittingAtom)
   const mergeError = read(crMergeErrorAtom)
+
+  const mergedFollowup = read(mergedCrFollowupAtom)
+  const followupStatusId = read(mergeFollowupStatusIdAtom)
+  const followupComment = read(mergeFollowupCommentAtom)
+  const followupSubmitting = read(mergeFollowupSubmittingAtom)
+  const workflowStatuses = read(workflowStatusesAtom)
+  const observedStatuses = read(observedStatusesAtom)
 
   const safeExternalUrl = isSafeExternalUrl(detail?.webUrl)
 
@@ -153,6 +177,21 @@ export function ChangeRequestDetailView() {
 
   const statusMeta = getCrStatusMeta(detail.status)
   const open = isCrOpen(detail.status)
+  const unresolvedComments = detail.comments.filter((c) => !c.resolved && c.content.trim().length > 0)
+  const linkedWorkitem = resolveLinkedWorkitemForCr(detail)
+  const showMergeFollowup = Boolean(
+    mergedFollowup &&
+      mergedFollowup.repoId === detail.projectId &&
+      mergedFollowup.localId === detail.localId
+  )
+  const statusPool = mergeStatusOptions(workflowStatuses, observedStatuses, [], {})
+  const followupStatusOptions = [
+    { value: '__none__', label: '不修改状态' },
+    ...statusPool.slice(0, 498).map((s) => ({ value: s.id, label: s.name }))
+  ]
+  const effectiveFollowupStatus = followupStatusOptions.some((o) => o.value === followupStatusId)
+    ? followupStatusId
+    : '__none__'
 
   const metaItems: KeyValueItem[] = [
     { label: '分支', value: `${detail.sourceBranch} → ${detail.targetBranch}`, code: true },
@@ -215,6 +254,16 @@ export function ChangeRequestDetailView() {
           >
             让 Agent Review
           </Button>
+          {open && unresolvedComments.length > 0 ? (
+            <Button
+              size="sm"
+              variant="outline"
+              icon="bot"
+              onPress={() => launchAgentFixCommentsForCr(detail)}
+            >
+              {`让 Agent 改评审意见 (${unresolvedComments.length})`}
+            </Button>
+          ) : null}
           <Button
             size="sm"
             variant="outline"
@@ -241,6 +290,119 @@ export function ChangeRequestDetailView() {
       >
         <Tab value="overview" label="概览">
           <Stack gap="sm">
+            {showMergeFollowup && mergedFollowup ? (
+              <Box border="success" background="muted" radius="md" padding="sm" gap="xs">
+                <Text size="xs" weight="semibold">
+                  {`PR #${mergedFollowup.localId} 已合并 · 收尾提示`}
+                </Text>
+                {mergedFollowup.workitemId ? (
+                  <Stack gap="xs">
+                    <Row gap="xs" align="center" wrap>
+                      <Text size="xs" muted>
+                        关联工作项：
+                      </Text>
+                      <Code>{mergedFollowup.workitemSerial ?? mergedFollowup.workitemId}</Code>
+                      <Text size="xs" truncate>
+                        {mergedFollowup.workitemSubject ?? ''}
+                      </Text>
+                    </Row>
+                    {statusPool.length > 0 ? (
+                      <Select
+                        label="推进工作项状态"
+                        value={effectiveFollowupStatus}
+                        options={followupStatusOptions}
+                        disabled={followupSubmitting}
+                        onChange={(val) => set(mergeFollowupStatusIdAtom, val)}
+                      />
+                    ) : null}
+                    <Checkbox
+                      label="同时在工作项下记录合并评论"
+                      checked={followupComment}
+                      disabled={followupSubmitting}
+                      onChange={(checked) => set(mergeFollowupCommentAtom, checked)}
+                    />
+                    <Row gap="xs" align="center" wrap>
+                      <Button
+                        size="xs"
+                        variant="solid"
+                        tone="success"
+                        disabled={
+                          followupSubmitting ||
+                          (effectiveFollowupStatus === '__none__' && !followupComment)
+                        }
+                        onPress={() => void submitMergeFollowup()}
+                      >
+                        同步更新工作项
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        onPress={() => {
+                          const targetId = mergedFollowup.workitemId!
+                          dismissMergeFollowup()
+                          closeChangeRequestDetail()
+                          setActiveModule('workitems')
+                          void openDetail(targetId)
+                        }}
+                      >
+                        查看工作项
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        disabled={followupSubmitting}
+                        onPress={dismissMergeFollowup}
+                      >
+                        跳过
+                      </Button>
+                      {followupSubmitting ? <Spinner label="正在同步…" /> : null}
+                    </Row>
+                  </Stack>
+                ) : (
+                  <Row justify="between" align="center" gap="xs">
+                    <Text size="xs" muted>
+                      功能分支已合并，可切回主分支或清理对应工作区。
+                    </Text>
+                    <Button size="xs" variant="ghost" onPress={dismissMergeFollowup}>
+                      知道了
+                    </Button>
+                  </Row>
+                )}
+              </Box>
+            ) : null}
+
+            {linkedWorkitem ? (
+              <Box border radius="md" padding="sm" background="muted" gap="xs">
+                <Row justify="between" align="center" gap="xs">
+                  <Row gap="xs" align="center" wrap>
+                    <Text size="xs" weight="semibold">
+                      关联工作项
+                    </Text>
+                    <Code>{linkedWorkitem.serialNumber}</Code>
+                    {linkedWorkitem.statusName ? (
+                      <Badge tone={getStatusTone(linkedWorkitem.statusName)}>
+                        {linkedWorkitem.statusName}
+                      </Badge>
+                    ) : null}
+                  </Row>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onPress={() => {
+                      closeChangeRequestDetail()
+                      setActiveModule('workitems')
+                      void openDetail(linkedWorkitem.id)
+                    }}
+                  >
+                    查看工作项
+                  </Button>
+                </Row>
+                <Text size="xs" muted truncate>
+                  {linkedWorkitem.subject}
+                </Text>
+              </Box>
+            ) : null}
+
             <Box border radius="md" padding="sm" background="card">
               <KeyValue label="PR 属性" items={metaItems} />
             </Box>
@@ -464,6 +626,21 @@ export function ChangeRequestDetailView() {
 
         <Tab value="comments" label={commentsLabel}>
           <Stack gap="xs">
+            {open && unresolvedComments.length > 0 ? (
+              <Row justify="between" align="center" gap="xs">
+                <Text size="xs" muted>
+                  {`${unresolvedComments.length} 条未解决评审意见`}
+                </Text>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  icon="bot"
+                  onPress={() => launchAgentFixCommentsForCr(detail)}
+                >
+                  让 Agent 修复未解决意见
+                </Button>
+              </Row>
+            ) : null}
             {detail.commentsError ? (
               <Callout tone="warning" title="评论加载失败" icon="warning">
                 {detail.commentsError}

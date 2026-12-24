@@ -140,13 +140,20 @@ function normalizeWorkspaceLinks(raw: unknown): Record<string, LinkedWorkspace[]
       const workspaceId = typeof obj.workspaceId === 'string' ? obj.workspaceId.trim() : ''
       if (!workspaceId || seen.has(workspaceId)) continue
       seen.add(workspaceId)
-      list.push({
+      const item: LinkedWorkspace = {
         workspaceId,
         name: typeof obj.name === 'string' && obj.name.trim() ? obj.name : workspaceId,
         branch: typeof obj.branch === 'string' && obj.branch.trim() ? obj.branch : null,
         projectName: typeof obj.projectName === 'string' && obj.projectName.trim() ? obj.projectName : null,
         linkedAt: typeof obj.linkedAt === 'number' && Number.isFinite(obj.linkedAt) ? obj.linkedAt : Date.now()
-      })
+      }
+      if (typeof obj.workitemSerial === 'string' && obj.workitemSerial.trim()) {
+        item.workitemSerial = obj.workitemSerial.trim()
+      }
+      if (typeof obj.workitemSubject === 'string' && obj.workitemSubject.trim()) {
+        item.workitemSubject = obj.workitemSubject.trim()
+      }
+      list.push(item)
     }
     if (list.length > 0) result[workitemId] = list
   }
@@ -752,13 +759,23 @@ export function createActivate(deps: WorkerDeps = {}): Activate {
         })
 
         const shouldRecord = input.recordLink !== false
+        const workitemSerial =
+          typeof input.workitemSerial === 'string' && input.workitemSerial.trim()
+            ? input.workitemSerial.trim()
+            : undefined
+        const workitemSubject =
+          typeof input.workitemSubject === 'string' && input.workitemSubject.trim()
+            ? input.workitemSubject.trim()
+            : undefined
         const link: LinkedWorkspace | null = shouldRecord
           ? {
               workspaceId: created.workspaceId,
               name,
               branch: name,
               projectName: input.projectName?.trim() || null,
-              linkedAt: Date.now()
+              linkedAt: Date.now(),
+              ...(workitemSerial ? { workitemSerial } : {}),
+              ...(workitemSubject ? { workitemSubject } : {})
             }
           : null
         const links =
@@ -832,13 +849,23 @@ export function createActivate(deps: WorkerDeps = {}): Activate {
         }
 
         const shouldRecord = input.recordLink !== false
+        const workitemSerial =
+          typeof input.workitemSerial === 'string' && input.workitemSerial.trim()
+            ? input.workitemSerial.trim()
+            : undefined
+        const workitemSubject =
+          typeof input.workitemSubject === 'string' && input.workitemSubject.trim()
+            ? input.workitemSubject.trim()
+            : undefined
         const links = shouldRecord
           ? await upsertWorkspaceLink(orca, workitemId, {
               workspaceId,
               name: linkName,
               branch,
               projectName,
-              linkedAt: Date.now()
+              linkedAt: Date.now(),
+              ...(workitemSerial ? { workitemSerial } : {}),
+              ...(workitemSubject ? { workitemSubject } : {})
             })
           : await readWorkspaceLinks(orca)
 
@@ -888,12 +915,22 @@ export function createActivate(deps: WorkerDeps = {}): Activate {
             projectName = ws.project ?? null
           }
         }
+        const workitemSerial =
+          typeof input.workitemSerial === 'string' && input.workitemSerial.trim()
+            ? input.workitemSerial.trim()
+            : undefined
+        const workitemSubject =
+          typeof input.workitemSubject === 'string' && input.workitemSubject.trim()
+            ? input.workitemSubject.trim()
+            : undefined
         const links = await upsertWorkspaceLink(orca, workitemId, {
           workspaceId,
           name,
           branch,
           projectName,
-          linkedAt: Date.now()
+          linkedAt: Date.now(),
+          ...(workitemSerial ? { workitemSerial } : {}),
+          ...(workitemSubject ? { workitemSubject } : {})
         })
         return { ok: true, data: { links } }
       } catch (err) {

@@ -2,6 +2,7 @@ import {
   Box,
   Button,
   Callout,
+  Checkbox,
   Code,
   Field,
   Heading,
@@ -24,6 +25,7 @@ import {
   createCrBranchesLoadingAtom,
   createCrDescAtom,
   createCrErrorAtom,
+  createCrPostWorkitemCommentAtom,
   createCrRepoIdAtom,
   createCrReviewerFilterAtom,
   createCrReviewerIdAtom,
@@ -31,6 +33,7 @@ import {
   createCrSubmittingAtom,
   createCrTargetBranchAtom,
   createCrTitleAtom,
+  createCrWorkitemContextAtom,
   reloadCreateCrBranches,
   setCreateCrRepo,
   submitCreateChangeRequest
@@ -56,6 +59,8 @@ export function CreateChangeRequestView() {
   const errorMsg = read(createCrErrorAtom)
   const members = read(orgMembersAtom)
   const membersLoading = read(orgMembersLoadingAtom)
+  const wiContext = read(createCrWorkitemContextAtom)
+  const postWorkitemComment = read(createCrPostWorkitemCommentAtom)
 
   const hasDraft = Boolean(title.trim() || description.trim())
   const sameBranch =
@@ -136,6 +141,39 @@ export function CreateChangeRequestView() {
       />
 
       <Heading level={2}>新建合并请求（PR）</Heading>
+
+      {wiContext ? (
+        <Box border radius="md" padding="sm" background="muted" gap="xs">
+          <Row justify="between" align="center" gap="xs">
+            <Row gap="xs" align="center" wrap>
+              <Text size="xs" weight="semibold">
+                关联工作项：
+              </Text>
+              <Code>{wiContext.serialNumber}</Code>
+              <Text size="xs" truncate>
+                {wiContext.subject}
+              </Text>
+            </Row>
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={submitting}
+              onPress={() => {
+                set(createCrWorkitemContextAtom, null)
+                set(createCrPostWorkitemCommentAtom, false)
+              }}
+            >
+              取消关联
+            </Button>
+          </Row>
+          <Checkbox
+            label="创建 PR 后在工作项下发表关联评论"
+            checked={postWorkitemComment}
+            disabled={submitting}
+            onChange={(checked) => set(createCrPostWorkitemCommentAtom, checked)}
+          />
+        </Box>
+      ) : null}
 
       {errorMsg ? (
         <Callout tone="danger" title="创建 PR 失败" icon="error">

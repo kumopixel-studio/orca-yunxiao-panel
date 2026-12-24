@@ -170,6 +170,18 @@ export type LinkedWorkspace = {
   branch: string | null
   projectName: string | null
   linkedAt: number
+  workitemSerial?: string | null
+  workitemSubject?: string | null
+}
+
+export type LinkedPullRequest = {
+  repoId: string
+  localId: string
+  title: string
+  sourceBranch: string
+  targetBranch: string
+  status: string
+  linkedAt: number
 }
 
 export type WorkItemSummary = {
@@ -361,6 +373,7 @@ export type PanelPreferences = {
   viewMode: ViewMode
   visibleColumns: ColumnKey[]
   onlyWithWorkspace: boolean
+  syncWorkitemOnStart: boolean
   lastOrcaProjectId: string | null
   lastAgent: string
   codeupRepoId: string | null
@@ -385,6 +398,7 @@ export const DEFAULT_PREFS: PanelPreferences = {
   viewMode: 'list',
   visibleColumns: [...DEFAULT_VISIBLE_COLUMNS],
   onlyWithWorkspace: false,
+  syncWorkitemOnStart: false,
   lastOrcaProjectId: null,
   lastAgent: 'claude',
   codeupRepoId: null,
@@ -658,6 +672,8 @@ declare module 'orca' {
         open?: boolean
         projectName?: string | null
         recordLink?: boolean
+        workitemSerial?: string | null
+        workitemSubject?: string | null
       }
       output: YunxiaoResult<{
         workspaceId: string
@@ -674,6 +690,8 @@ declare module 'orca' {
         prompt?: string
         open?: boolean
         recordLink?: boolean
+        workitemSerial?: string | null
+        workitemSubject?: string | null
       }
       output: YunxiaoResult<{
         terminalId: string
@@ -684,6 +702,8 @@ declare module 'orca' {
       input: {
         workitemId: string
         workspaceId: string
+        workitemSerial?: string | null
+        workitemSubject?: string | null
       }
       output: YunxiaoResult<{
         links: Record<string, LinkedWorkspace[]>

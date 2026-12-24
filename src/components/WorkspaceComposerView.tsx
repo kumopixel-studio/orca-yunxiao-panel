@@ -33,24 +33,30 @@ import {
   composerPromptLoadingAtom,
   composerSkipSetupAtom,
   composerSubmittingAtom,
+  composerSyncWorkitemAtom,
   composerWorkspaceIdAtom,
   copyTextWithFeedback,
+  currentUserAtom,
   focusedWorkspaceIdAtom,
+  mergeStatusOptions,
+  observedStatusesAtom,
   openLinkedWorkspace,
   orcaProjectsAtom,
   orcaStateErrorAtom,
   orcaStateLoadingAtom,
   orcaWorkspacesAtom,
+  patchPrefs,
   refreshOrcaState,
   resetComposerPrompt,
   submitWorkspaceComposer,
   unlinkWorkitemWorkspace,
+  workflowStatusesAtom,
   workspaceComposerTargetAtom,
   workspaceLinksAtom,
   type ComposerMode
 } from '../panel-state'
 import { ORCA_AGENT_OPTIONS } from '../protocol'
-import { validateBranchName } from '../task-actions'
+import { findInProgressStatus, validateBranchName } from '../task-actions'
 import { SubViewHeader } from './shared'
 
 const EMPTY_OPTION_VALUE = '__empty__'
@@ -79,10 +85,29 @@ export function WorkspaceComposerView() {
   const promptLoading = read(composerPromptLoadingAtom)
   const openAfter = read(composerOpenAfterAtom)
   const skipSetup = read(composerSkipSetupAtom)
+  const syncWorkitem = read(composerSyncWorkitemAtom)
   const submitting = read(composerSubmittingAtom)
   const errorMsg = read(composerErrorAtom)
+  const currentUser = read(currentUserAtom)
+  const workflowStatuses = read(workflowStatusesAtom)
+  const observedStatuses = read(observedStatusesAtom)
 
   const branchError = validateBranchName(branchName)
+  const inProgressStatus = findInProgressStatus(
+    mergeStatusOptions(workflowStatuses, observedStatuses, [], {})
+  )
+  const needsStatusSync =
+    target.kind === 'workitem' &&
+    Boolean(inProgressStatus && inProgressStatus.id !== target.workitemStatusId)
+  const needsAssigneeSync =
+    target.kind === 'workitem' &&
+    Boolean(currentUser && currentUser.id !== target.workitemAssignedToId)
+  const syncLabel =
+    needsStatusSync && needsAssigneeSync
+      ? `同时将工作项设为「${inProgressStatus!.name}」并指派给我`
+      : needsStatusSync
+        ? `同时将工作项设为「${inProgressStatus!.name}」`
+        : '同时将工作项指派给我'
 
   const modeOptions: { value: ComposerMode; label: string }[] = target.linkableWorkitemId
     ? [
@@ -388,6 +413,17 @@ export function WorkspaceComposerView() {
             disabled={submitting}
             onChange={(checked) => set(composerSkipSetupAtom, checked)}
           />
+          {needsStatusSync || needsAssigneeSync ? (
+            <Checkbox
+              label={syncLabel}
+              checked={syncWorkitem}
+              disabled={submitting}
+              onChange={(checked) => {
+                set(composerSyncWorkitemAtom, checked)
+                patchPrefs({ syncWorkitemOnStart: checked })
+              }}
+            />
+          ) : null}
         </Stack>
       ) : null}
 
@@ -454,6 +490,17 @@ export function WorkspaceComposerView() {
             disabled={submitting}
             onChange={(checked) => set(composerOpenAfterAtom, checked)}
           />
+          {needsStatusSync || needsAssigneeSync ? (
+            <Checkbox
+              label={syncLabel}
+              checked={syncWorkitem}
+              disabled={submitting}
+              onChange={(checked) => {
+                set(composerSyncWorkitemAtom, checked)
+                patchPrefs({ syncWorkitemOnStart: checked })
+              }}
+            />
+          ) : null}
         </Stack>
       ) : null}
 

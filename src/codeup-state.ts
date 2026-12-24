@@ -2,14 +2,27 @@
 
 import { atom, plugin, read, set, type Tone } from 'orca'
 import {
+  closeDetail,
   EMPTY_PAGINATION,
   getPrefs,
   handleUnauthorized,
   loadOrgMembers,
+  mergeStatusOptions,
+  normalizePrLinks,
+  observedStatusesAtom,
   openWorkspaceComposerForTarget,
+  orcaWorkspacesAtom,
   pageSizeAtom,
   patchPrefs,
-  showFeedback
+  prLinksAtom,
+  recordWorkitemPrLink,
+  setActiveModule,
+  showFeedback,
+  transitionWorkitemFromExternal,
+  updateLinkedPrStatus,
+  workflowStatusesAtom,
+  workitemsAtom,
+  workspaceLinksAtom
 } from './panel-state'
 import type {
   CodeupBranch,
@@ -20,9 +33,18 @@ import type {
   CodeupRoleFilter,
   CodeupStateFilter,
   PaginationMeta,
+  WorkItemDetail,
+  WorkItemSummary,
   YunxiaoError
 } from './protocol'
-import { buildChangeRequestReviewPrompt } from './task-actions'
+import {
+  buildChangeRequestFixCommentsPrompt,
+  buildChangeRequestReviewPrompt,
+  buildPrDraftFromWorkitem,
+  extractSerialNumberFromText,
+  findCompletedStatus,
+  suggestBranchName
+} from './task-actions'
 
 export const codeupLoadedAtom = atom<boolean>(false)
 export const codeupReposAtom = atom<CodeupRepo[]>([])
@@ -75,6 +97,26 @@ export const createCrReviewerIdAtom = atom<string>('')
 export const createCrReviewerFilterAtom = atom<string>('')
 export const createCrSubmittingAtom = atom<boolean>(false)
 export const createCrErrorAtom = atom<string | null>(null)
+export const createCrWorkitemContextAtom = atom<{
+  id: string
+  serialNumber: string
+  subject: string
+  preferredBranch?: string
+} | null>(null)
+export const createCrPostWorkitemCommentAtom = atom<boolean>(false)
+
+export const mergedCrFollowupAtom = atom<{
+  repoId: string
+  localId: string
+  title: string
+  sourceBranch: string
+  workitemId: string | null
+  workitemSerial: string | null
+  workitemSubject: string | null
+} | null>(null)
+export const mergeFollowupStatusIdAtom = atom<string>('')
+export const mergeFollowupCommentAtom = atom<boolean>(false)
+export const mergeFollowupSubmittingAtom = atom<boolean>(false)
 
 let codeupRunId = 0
 let prListReqSeq = 0
@@ -105,6 +147,100 @@ export function clearCodeupState(): void {
   set(createCrOpenAtom, false)
   set(createCrReviewerFilterAtom, '')
   set(createCrErrorAtom, null)
+  set(createCrWorkitemContextAtom, null)
+  set(createCrPostWorkitemCommentAtom, false)
+  set(mergedCrFollowupAtom, null)
+  set(mergeFollowupStatusIdAtom, '')
+  set(mergeFollowupCommentAtom, false)
+  set(mergeFollowupSubmittingAtom, false)
+}
+
+export type ResolvedWorkitemLink = {
+  id: string
+  serialNumber: string
+  subject: string
+  statusName?: string | null
+}
+
+export function resolveLinkedWorkitemForCr(
+  cr: Pick<CodeupChangeRequest, 'projectId' | 'localId' | 'sourceBranch' | 'title'>
+): ResolvedWorkitemLink | null {
+  const workitems = read(workitemsAtom)
+  const prLinks = normalizePrLinks(read(prLinksAtom))
+  for (const [workitemId, list] of Object.entries(prLinks)) {
+    if (list.some((p) => p.repoId === cr.projectId && p.localId === cr.localId)) {
+      const matchedWi = workitems.find((w) => w.id === workitemId)
+      if (matchedWi) {
+        return {
+          id: matchedWi.id,
+          serialNumber: matchedWi.serialNumber,
+          subject: matchedWi.subject,
+          statusName: matchedWi.statusName
+        }
+      }
+      const wsLink = read(workspaceLinksAtom)[workitemId]?.[0]
+      return {
+        id: workitemId,
+        serialNumber: wsLink?.workitemSerial || workitemId,
+        subject: wsLink?.workitemSubject || '关联工作项',
+        statusName: null
+      }
+    }
+  }
+
+  if (cr.sourceBranch) {
+    const workspaces = read(orcaWorkspacesAtom)
+    const matchingWsIds = new Set(
+      workspaces.filter((w) => w.branch === cr.sourceBranch).map((w) => w.id)
+    )
+    const wsLinks = read(workspaceLinksAtom)
+    for (const [workitemId, list] of Object.entries(wsLinks)) {
+      const matchedEntry = list.find(
+        (entry) => entry.branch === cr.sourceBranch || matchingWsIds.has(entry.workspaceId)
+      )
+      if (matchedEntry) {
+        const matchedWi = workitems.find((w) => w.id === workitemId)
+        if (matchedWi) {
+          return {
+            id: matchedWi.id,
+            serialNumber: matchedWi.serialNumber,
+            subject: matchedWi.subject,
+            statusName: matchedWi.statusName
+          }
+        }
+        if (matchedEntry.workitemSerial) {
+          return {
+            id: workitemId,
+            serialNumber: matchedEntry.workitemSerial,
+            subject: matchedEntry.workitemSubject || '关联工作项',
+            statusName: null
+          }
+        }
+      }
+    }
+  }
+
+  const serial =
+    extractSerialNumberFromText(cr.sourceBranch) ?? extractSerialNumberFromText(cr.title)
+  if (serial) {
+    const matchedWi = workitems.find((w) => w.serialNumber.toUpperCase() === serial)
+    if (matchedWi) {
+      return {
+        id: matchedWi.id,
+        serialNumber: matchedWi.serialNumber,
+        subject: matchedWi.subject,
+        statusName: matchedWi.statusName
+      }
+    }
+  }
+
+  return null
+}
+
+export function navigateToChangeRequest(repoId: string, localId: string): void {
+  closeDetail()
+  setActiveModule('pr')
+  void openChangeRequestDetail(repoId, localId)
 }
 
 export function formatReviewerOpinion(
@@ -424,6 +560,26 @@ export async function submitCrMerge(): Promise<void> {
     }
     set(crMergeConfirmAtom, false)
     set(crMergeMessageAtom, '')
+    updateLinkedPrStatus(detail.projectId, detail.localId, 'MERGED')
+    const linkedWi = resolveLinkedWorkitemForCr(detail)
+    const allStatuses = mergeStatusOptions(
+      read(workflowStatusesAtom),
+      read(observedStatusesAtom),
+      [],
+      {}
+    )
+    const completed = findCompletedStatus(allStatuses)
+    set(mergedCrFollowupAtom, {
+      repoId: detail.projectId,
+      localId: detail.localId,
+      title: detail.title,
+      sourceBranch: detail.sourceBranch,
+      workitemId: linkedWi?.id ?? null,
+      workitemSerial: linkedWi?.serialNumber ?? null,
+      workitemSubject: linkedWi?.subject ?? null
+    })
+    set(mergeFollowupStatusIdAtom, completed?.id ?? '')
+    set(mergeFollowupCommentAtom, false)
     showFeedback('success', `已合并 PR #${detail.localId}`)
     void openChangeRequestDetail(detail.projectId, detail.localId)
     void loadChangeRequests(read(codeupPageAtom))
@@ -432,6 +588,55 @@ export async function submitCrMerge(): Promise<void> {
     set(crMergeSubmittingAtom, false)
     set(crMergeErrorAtom, err instanceof Error ? err.message : '合并 PR 失败。')
   }
+}
+
+export function dismissMergeFollowup(): void {
+  set(mergedCrFollowupAtom, null)
+  set(mergeFollowupSubmittingAtom, false)
+}
+
+export async function submitMergeFollowup(): Promise<void> {
+  const followup = read(mergedCrFollowupAtom)
+  if (!followup || !followup.workitemId) {
+    dismissMergeFollowup()
+    return
+  }
+  const runId = codeupRunId
+  const statusId = read(mergeFollowupStatusIdAtom)
+  const addComment = read(mergeFollowupCommentAtom)
+  const comment = addComment
+    ? `已合并 PR #${followup.localId}：${followup.title}${followup.sourceBranch ? `（${followup.sourceBranch}）` : ''}`
+    : undefined
+
+  set(mergeFollowupSubmittingAtom, true)
+  const res = await transitionWorkitemFromExternal(followup.workitemId, {
+    status: statusId && statusId !== '__none__' ? statusId : undefined,
+    comment
+  })
+  if (runId !== codeupRunId) return
+  set(mergeFollowupSubmittingAtom, false)
+  if (res.ok) {
+    set(mergedCrFollowupAtom, null)
+    showFeedback('success', `工作项 ${followup.workitemSerial ?? ''} ${res.message}`)
+  } else {
+    showFeedback('error', res.message)
+  }
+}
+
+export function launchAgentFixCommentsForCr(detail: CodeupChangeRequestDetail): void {
+  const matchedWs = read(orcaWorkspacesAtom).find(
+    (w) => Boolean(detail.sourceBranch) && w.branch === detail.sourceBranch
+  )
+  openWorkspaceComposerForTarget({
+    kind: 'pr',
+    id: `pr-fix:${detail.projectId}:${detail.localId}`,
+    badge: `PR #${detail.localId}`,
+    title: `修复评审意见 · ${detail.title}`,
+    suggestedBranch: detail.sourceBranch || `pr-${detail.localId}`,
+    initialPrompt: buildChangeRequestFixCommentsPrompt(detail),
+    initialMode: 'launch',
+    initialWorkspaceId: matchedWs?.id
+  })
 }
 
 export function launchAgentReviewForCr(detail: CodeupChangeRequestDetail): void {
@@ -481,11 +686,14 @@ async function loadBranchesForCreate(repoId: string): Promise<void> {
     const branches = res.data.branches
     set(createCrBranchesAtom, branches)
     const defaultTarget = branches.find((b) => b.defaultBranch)?.name ?? branches[0]?.name ?? ''
+    const preferredBranch = read(createCrWorkitemContextAtom)?.preferredBranch?.trim() || ''
     const focusedBranch = read(codeupFocusedBranchAtom)
     const defaultSource =
-      focusedBranch && branches.some((b) => b.name === focusedBranch) && focusedBranch !== defaultTarget
-        ? focusedBranch
-        : (branches.find((b) => b.name !== defaultTarget)?.name ?? focusedBranch ?? '')
+      preferredBranch && branches.some((b) => b.name === preferredBranch) && preferredBranch !== defaultTarget
+        ? preferredBranch
+        : focusedBranch && branches.some((b) => b.name === focusedBranch) && focusedBranch !== defaultTarget
+          ? focusedBranch
+          : (branches.find((b) => b.name !== defaultTarget)?.name || preferredBranch || focusedBranch || '')
 
     set(createCrTargetBranchAtom, defaultTarget)
     set(createCrSourceBranchAtom, defaultSource)
@@ -496,7 +704,12 @@ async function loadBranchesForCreate(repoId: string): Promise<void> {
   }
 }
 
-export function openCreateChangeRequest(): void {
+export function openCreateChangeRequest(preserveContext?: unknown): void {
+  const keepContext = preserveContext === true
+  if (!keepContext) {
+    set(createCrWorkitemContextAtom, null)
+    set(createCrPostWorkitemCommentAtom, false)
+  }
   const repos = read(codeupReposAtom)
   const curRepo = getPrefs().codeupRepoId ?? read(codeupMatchedRepoIdAtom) ?? repos[0]?.id ?? ''
   set(createCrRepoIdAtom, curRepo)
@@ -518,6 +731,34 @@ export function openCreateChangeRequest(): void {
     })
   }
   void loadOrgMembers()
+}
+
+export function openCreatePrFromWorkitem(
+  item: WorkItemSummary | WorkItemDetail,
+  sourceBranchOverride?: string
+): void {
+  const draft = buildPrDraftFromWorkitem(item)
+  const linked = read(workspaceLinksAtom)[item.id] ?? []
+  const preferredBranch =
+    sourceBranchOverride?.trim() || linked[0]?.branch || suggestBranchName(item)
+  set(createCrWorkitemContextAtom, {
+    id: item.id,
+    serialNumber: item.serialNumber,
+    subject: item.subject,
+    preferredBranch
+  })
+  set(createCrPostWorkitemCommentAtom, false)
+  set(createCrTitleAtom, draft.title)
+  set(createCrDescAtom, draft.description)
+  set(createCrSourceBranchAtom, preferredBranch)
+  openCreateChangeRequest(true)
+}
+
+export function openCreatePrForCurrentBranch(branch: string): void {
+  set(createCrWorkitemContextAtom, null)
+  set(createCrPostWorkitemCommentAtom, false)
+  set(createCrSourceBranchAtom, branch)
+  openCreateChangeRequest(true)
 }
 
 export function reloadCreateCrBranches(): void {
@@ -582,13 +823,48 @@ export async function submitCreateChangeRequest(): Promise<void> {
       handleUnauthorized(res.error)
       return
     }
+    const wiCtx = read(createCrWorkitemContextAtom)
+    const shouldComment = Boolean(wiCtx && read(createCrPostWorkitemCommentAtom))
+    const resolvedRepoId = res.data.projectId || repoId
+    if (wiCtx) {
+      recordWorkitemPrLink(wiCtx.id, {
+        repoId: resolvedRepoId,
+        localId: res.data.localId,
+        title: res.data.title,
+        sourceBranch: res.data.sourceBranch || sourceBranch,
+        targetBranch: res.data.targetBranch || targetBranch,
+        status: res.data.status
+      })
+    }
+
     set(createCrTitleAtom, '')
     set(createCrDescAtom, '')
     set(createCrReviewerIdAtom, '')
+    set(createCrWorkitemContextAtom, null)
+    set(createCrPostWorkitemCommentAtom, false)
     set(createCrOpenAtom, false)
-    showFeedback('success', `已创建 PR #${res.data.localId}`)
+
+    let commentNote = ''
+    if (shouldComment && wiCtx) {
+      try {
+        const cmRes = await plugin.request('yunxiao.createComment', {
+          workitemId: wiCtx.id,
+          content: `已发起合并请求：PR #${res.data.localId} ${res.data.title}（${sourceBranch} → ${targetBranch}）`
+        })
+        if (cmRes.ok) {
+          commentNote = '，已同步关联评论'
+        } else {
+          commentNote = `（评论未发送：${cmRes.error.message}）`
+        }
+      } catch {
+        commentNote = '（关联评论发送失败）'
+      }
+    }
+
+    showFeedback('success', `已创建 PR #${res.data.localId}${commentNote}`)
+    setActiveModule('pr')
     void loadChangeRequests(1)
-    void openChangeRequestDetail(res.data.projectId || repoId, res.data.localId)
+    void openChangeRequestDetail(resolvedRepoId, res.data.localId)
   } catch (err) {
     if (runId !== codeupRunId) return
     set(createCrSubmittingAtom, false)

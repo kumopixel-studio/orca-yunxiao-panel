@@ -1,8 +1,14 @@
 import { assert, describe, test } from 'orca/testing'
-import type { WorkItemDetail, WorkItemSummary } from './protocol'
+import type { CodeupChangeRequestDetail, WorkItemDetail, WorkItemSummary } from './protocol'
 import {
+  buildChangeRequestFixCommentsPrompt,
+  buildPrDraftFromWorkitem,
   buildWorkitemPrompt,
   computeDiffStats,
+  extractSerialNumberFromText,
+  findCompletedStatus,
+  findInProgressStatus,
+  isDefaultBranchName,
   isSafeExternalUrl,
   suggestBranchName,
   validateBranchName
@@ -105,5 +111,121 @@ describe('task-actions', () => {
     assert.equal(isSafeExternalUrl('data:text/html,hi'), null)
     assert.equal(isSafeExternalUrl('not-a-url'), null)
     assert.equal(isSafeExternalUrl(null), null)
+  })
+
+  test('extractSerialNumberFromText and isDefaultBranchName parse feature branches safely', () => {
+    assert.equal(extractSerialNumberFromText('feat/CORE-101'), 'CORE-101')
+    assert.equal(extractSerialNumberFromText('fix/rwxv-3-auth-bug'), 'RWXV-3')
+    assert.equal(extractSerialNumberFromText('【CORE-42】优化'), 'CORE-42')
+    assert.equal(extractSerialNumberFromText('main'), null)
+    assert.equal(extractSerialNumberFromText('chore/upgrade-deps'), null)
+    assert.equal(isDefaultBranchName('main'), true)
+    assert.equal(isDefaultBranchName('MASTER'), true)
+    assert.equal(isDefaultBranchName('HEAD'), true)
+    assert.equal(isDefaultBranchName(''), true)
+    assert.equal(isDefaultBranchName('feat/CORE-101'), false)
+  })
+
+  test('findInProgressStatus and findCompletedStatus match common Chinese and English names', () => {
+    const statuses = [
+      { id: 's-1', name: '待处理' },
+      { id: 's-2', name: '进行中' },
+      { id: 's-3', name: '已完成' }
+    ]
+    assert.equal(findInProgressStatus(statuses)?.id, 's-2')
+    assert.equal(findCompletedStatus(statuses)?.id, 's-3')
+    assert.equal(
+      findCompletedStatus([
+        { id: 't-1', name: '待处理' },
+        { id: 't-2', name: '待测试' }
+      ])?.id,
+      't-2'
+    )
+    assert.equal(findInProgressStatus([{ id: 'x', name: '未知' }]), null)
+  })
+
+  test('buildPrDraftFromWorkitem and buildChangeRequestFixCommentsPrompt build structured prompts', () => {
+    const detail: WorkItemDetail = {
+      id: 'wi-9',
+      serialNumber: 'CORE-202',
+      subject: '修复空指针异常',
+      statusId: 's-1',
+      statusName: '待处理',
+      assignedToId: null,
+      assignedToName: null,
+      creatorId: null,
+      creatorName: null,
+      gmtCreate: 1700000000000,
+      gmtModified: 1700000000000,
+      sprintName: null,
+      versions: [],
+      labels: [],
+      workitemTypeName: '缺陷',
+      categoryId: 'Bug',
+      description: '下单时地址为空触发崩溃。',
+      descriptionFormat: 'MARKDOWN',
+      comments: [],
+      commentsError: null
+    }
+    const draft = buildPrDraftFromWorkitem(detail)
+    assert.equal(draft.title, 'fix(CORE-202): 修复空指针异常')
+    assert.ok(draft.description.includes('关联云效工作项：`CORE-202` 修复空指针异常'))
+    assert.ok(draft.description.includes('下单时地址为空触发崩溃。'))
+
+    const crDetail: CodeupChangeRequestDetail = {
+      localId: '77',
+      projectId: 'repo-1',
+      projectName: '研发组 / orca-repo',
+      title: 'fix(CORE-202): 修复空指针异常',
+      description: '',
+      sourceBranch: 'fix/CORE-202',
+      targetBranch: 'main',
+      status: 'UNDER_REVIEW',
+      authorName: '张伟',
+      authorId: 'u-1',
+      reviewers: [],
+      conflictCheckStatus: 'NO_CONFLICT',
+      allRequirementsPass: true,
+      ahead: 1,
+      behind: 0,
+      totalCommentCount: 2,
+      unResolvedCommentCount: 1,
+      createTime: 1700000000000,
+      updateTime: 1700000000000,
+      webUrl: null,
+      latestPatchSetBizId: 'ps-1',
+      diffs: [],
+      diffsTruncated: false,
+      diffsError: null,
+      comments: [
+        {
+          id: 'c-1',
+          authorName: '李娜',
+          content: '这里应该做空值判断',
+          commentType: 'INLINE_COMMENT',
+          filePath: 'src/order.ts',
+          lineNumber: 42,
+          resolved: false,
+          createdAt: 1700000000000
+        },
+        {
+          id: 'c-2',
+          authorName: '王五',
+          content: '已修复',
+          commentType: 'GLOBAL_COMMENT',
+          filePath: null,
+          lineNumber: null,
+          resolved: true,
+          createdAt: 1700000000000
+        }
+      ],
+      commentsError: null
+    }
+    const prompt = buildChangeRequestFixCommentsPrompt(crDetail)
+    assert.ok(prompt.includes('PR #77'))
+    assert.ok(prompt.includes('共 1 条'))
+    assert.ok(prompt.includes('src/order.ts:42'))
+    assert.ok(prompt.includes('这里应该做空值判断'))
+    assert.ok(!prompt.includes('已修复'))
   })
 })

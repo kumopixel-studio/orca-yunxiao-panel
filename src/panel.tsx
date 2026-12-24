@@ -39,6 +39,7 @@ import { ConfirmBar, FeedbackBanner } from './components/shared'
 import { WorkItemDetailView } from './components/WorkItemDetailView'
 import { WorkItemListView } from './components/WorkItemListView'
 import { WorkspaceComposerView } from './components/WorkspaceComposerView'
+import { WorkspaceContextBar } from './components/WorkspaceContextBar'
 import {
   activeRunKeyAtom,
   clearFlowState,
@@ -367,6 +368,8 @@ export default function Panel() {
       ) : null}
 
       <FeedbackBanner />
+
+      <WorkspaceContextBar />
 
       <Tabs
         label="云效模块"

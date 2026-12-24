@@ -9,6 +9,7 @@ import {
   type CodeupStateFilter,
   type ColumnKey,
   type FlowStatusFilter,
+  type LinkedPullRequest,
   type LinkedWorkspace,
   type OrcaProjectOption,
   type OrcaWorkspaceOption,
@@ -32,6 +33,7 @@ import {
 } from './protocol'
 import {
   buildWorkitemPrompt,
+  findInProgressStatus,
   suggestBranchName,
   type WorkspaceComposerMode,
   type WorkspaceComposerTarget
@@ -118,6 +120,9 @@ export const orcaProjectsAtom = atom<OrcaProjectOption[]>([])
 export const orcaWorkspacesAtom = atom<OrcaWorkspaceOption[]>([])
 export const focusedWorkspaceIdAtom = atom<string | null>(null)
 export const workspaceLinksAtom = atom<Record<string, LinkedWorkspace[]>>({})
+export const prLinksAtom = atom<Record<string, LinkedPullRequest[]>>('yunxiao.prLinks', {}, {
+  persist: 'storage'
+})
 export const orcaStateLoadingAtom = atom<boolean>(false)
 export const orcaStateErrorAtom = atom<YunxiaoError | null>(null)
 
@@ -136,6 +141,7 @@ export const composerPromptDirtyAtom = atom<boolean>(false)
 export const composerPromptLoadingAtom = atom<boolean>(false)
 export const composerOpenAfterAtom = atom<boolean>(true)
 export const composerSkipSetupAtom = atom<boolean>(false)
+export const composerSyncWorkitemAtom = atom<boolean>(false)
 export const composerSubmittingAtom = atom<boolean>(false)
 export const composerErrorAtom = atom<string | null>(null)
 
@@ -242,6 +248,7 @@ export function normalizePrefs(raw: unknown): PanelPreferences {
     : []
   const visibleColumns = rawCols.length > 0 ? Array.from(new Set(rawCols)) : [...DEFAULT_VISIBLE_COLUMNS]
   const onlyWithWorkspace = obj.onlyWithWorkspace === true
+  const syncWorkitemOnStart = obj.syncWorkitemOnStart === true
   const lastOrcaProjectId =
     typeof obj.lastOrcaProjectId === 'string' && obj.lastOrcaProjectId.trim()
       ? obj.lastOrcaProjectId.trim()
@@ -282,6 +289,7 @@ export function normalizePrefs(raw: unknown): PanelPreferences {
     viewMode,
     visibleColumns,
     onlyWithWorkspace,
+    syncWorkitemOnStart,
     lastOrcaProjectId,
     lastAgent,
     codeupRepoId,
@@ -1145,6 +1153,7 @@ export function openWorkspaceComposerForTarget(target: WorkspaceComposerTarget):
   set(composerPromptDirtyAtom, false)
   set(composerOpenAfterAtom, true)
   set(composerSkipSetupAtom, false)
+  set(composerSyncWorkitemAtom, target.kind === 'workitem' ? curPrefs.syncWorkitemOnStart : false)
   set(composerSubmittingAtom, false)
   set(composerErrorAtom, null)
 
@@ -1200,8 +1209,141 @@ export function openWorkspaceComposer(
     initialMode: mode,
     initialWorkspaceId: workspaceId,
     linkableWorkitemId: item.id,
-    enrichWorkitemId: hasFullDetail ? undefined : item.id
+    enrichWorkitemId: hasFullDetail ? undefined : item.id,
+    workitemStatusId: item.statusId,
+    workitemAssignedToId: item.assignedToId,
+    workitemSerial: item.serialNumber
   })
+}
+
+export function normalizePrLinks(raw: unknown): Record<string, LinkedPullRequest[]> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const result: Record<string, LinkedPullRequest[]> = {}
+  for (const [workitemId, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!workitemId || !Array.isArray(value)) continue
+    const list: LinkedPullRequest[] = []
+    const seen = new Set<string>()
+    for (const entry of value) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+      const obj = entry as Record<string, unknown>
+      const repoId = typeof obj.repoId === 'string' ? obj.repoId.trim() : ''
+      const localId = typeof obj.localId === 'string' ? obj.localId.trim() : ''
+      const key = `${repoId}:${localId}`
+      if (!repoId || !localId || seen.has(key)) continue
+      seen.add(key)
+      list.push({
+        repoId,
+        localId,
+        title: typeof obj.title === 'string' && obj.title.trim() ? obj.title : `PR #${localId}`,
+        sourceBranch: typeof obj.sourceBranch === 'string' ? obj.sourceBranch : '',
+        targetBranch: typeof obj.targetBranch === 'string' ? obj.targetBranch : '',
+        status: typeof obj.status === 'string' && obj.status.trim() ? obj.status : 'UNDER_REVIEW',
+        linkedAt:
+          typeof obj.linkedAt === 'number' && Number.isFinite(obj.linkedAt)
+            ? obj.linkedAt
+            : Date.now()
+      })
+    }
+    if (list.length > 0) result[workitemId] = list
+  }
+  return result
+}
+
+export function recordWorkitemPrLink(
+  workitemId: string,
+  pr: Omit<LinkedPullRequest, 'linkedAt'>
+): void {
+  if (!workitemId || !pr.repoId || !pr.localId) return
+  const current = normalizePrLinks(read(prLinksAtom))
+  const existing = current[workitemId] ?? []
+  const key = `${pr.repoId}:${pr.localId}`
+  const entry: LinkedPullRequest = { ...pr, linkedAt: Date.now() }
+  const nextList = [entry, ...existing.filter((item) => `${item.repoId}:${item.localId}` !== key)]
+  set(prLinksAtom, { ...current, [workitemId]: nextList })
+}
+
+export function updateLinkedPrStatus(repoId: string, localId: string, status: string): void {
+  if (!repoId || !localId || !status) return
+  const current = normalizePrLinks(read(prLinksAtom))
+  let changed = false
+  const next: Record<string, LinkedPullRequest[]> = {}
+  for (const [workitemId, list] of Object.entries(current)) {
+    next[workitemId] = list.map((item) => {
+      if (item.repoId === repoId && item.localId === localId && item.status !== status) {
+        changed = true
+        return { ...item, status }
+      }
+      return item
+    })
+  }
+  if (changed) set(prLinksAtom, next)
+}
+
+export async function transitionWorkitemFromExternal(
+  workitemId: string,
+  patch: { status?: string; comment?: string }
+): Promise<{ ok: boolean; message: string }> {
+  if (!workitemId) return { ok: false, message: '缺少工作项 ID。' }
+  const runId = panelRunId
+  const notes: string[] = []
+  let hadError = false
+  let errMsg = ''
+
+  if (patch.status) {
+    try {
+      const res = await plugin.request('yunxiao.updateWorkitem', {
+        workitemId,
+        status: patch.status
+      })
+      if (runId !== panelRunId) return { ok: false, message: '面板已刷新。' }
+      if (res.ok) {
+        notes.push('已更新状态')
+      } else {
+        hadError = true
+        errMsg = res.error.message
+        handleUnauthorized(res.error)
+      }
+    } catch (err) {
+      hadError = true
+      errMsg = err instanceof Error ? err.message : '更新状态失败。'
+    }
+  }
+
+  const commentText = patch.comment?.trim()
+  if (commentText) {
+    try {
+      const res = await plugin.request('yunxiao.createComment', {
+        workitemId,
+        content: commentText
+      })
+      if (runId !== panelRunId) return { ok: false, message: '面板已刷新。' }
+      if (res.ok) {
+        notes.push('已记录评论')
+      } else {
+        hadError = true
+        errMsg = errMsg || res.error.message
+        handleUnauthorized(res.error)
+      }
+    } catch (err) {
+      hadError = true
+      errMsg = errMsg || (err instanceof Error ? err.message : '发表评论失败。')
+    }
+  }
+
+  if (notes.length > 0) {
+    void loadWorkitems(read(pageAtom))
+    if (read(activeWorkitemIdAtom) === workitemId) {
+      void openDetail(workitemId)
+    }
+  }
+
+  if (hadError && notes.length === 0) {
+    return { ok: false, message: errMsg || '同步工作项失败。' }
+  }
+  if (hadError) {
+    return { ok: true, message: `${notes.join('、')}，但部分操作未完成：${errMsg}` }
+  }
+  return { ok: true, message: notes.length > 0 ? notes.join('、') : '无需变更' }
 }
 
 export function closeWorkspaceComposer(): void {
@@ -1222,6 +1364,53 @@ export async function submitWorkspaceComposer(): Promise<void> {
   const prompt = read(composerPromptAtom).trim()
   const openAfter = read(composerOpenAfterAtom)
   const recordLink = Boolean(target.linkableWorkitemId)
+  const shouldSyncWorkitem =
+    target.kind === 'workitem' && Boolean(target.linkableWorkitemId) && read(composerSyncWorkitemAtom)
+  const workitemMeta = recordLink
+    ? {
+        workitemSerial: target.workitemSerial ?? target.badge,
+        workitemSubject: target.title
+      }
+    : {}
+
+  const maybeSyncWorkitem = async (): Promise<string> => {
+    if (!shouldSyncWorkitem || !target.linkableWorkitemId) return ''
+    patchPrefs({ syncWorkitemOnStart: true })
+    const allStatuses = mergeStatusOptions(
+      read(workflowStatusesAtom),
+      read(observedStatusesAtom),
+      [],
+      {}
+    )
+    const inProgress = findInProgressStatus(allStatuses)
+    const me = read(currentUserAtom)
+    const patchStatus =
+      inProgress && inProgress.id !== target.workitemStatusId ? inProgress.id : undefined
+    const patchAssignee =
+      me && me.id !== target.workitemAssignedToId ? me.id : undefined
+    if (!patchStatus && !patchAssignee) return ''
+    try {
+      const syncRes = await plugin.request('yunxiao.updateWorkitem', {
+        workitemId: target.linkableWorkitemId,
+        ...(patchStatus ? { status: patchStatus } : {}),
+        ...(patchAssignee ? { assignedTo: patchAssignee } : {})
+      })
+      if (runId !== panelRunId) return ''
+      if (!syncRes.ok) {
+        handleUnauthorized(syncRes.error)
+        return `（状态同步未完成：${syncRes.error.message}）`
+      }
+      void loadWorkitems(read(pageAtom))
+      if (read(activeWorkitemIdAtom) === target.linkableWorkitemId) {
+        void openDetail(target.linkableWorkitemId)
+      }
+      if (patchStatus && patchAssignee) return '，已同步状态并指派给我'
+      return patchStatus ? '，已同步状态为进行中' : '，已指派给我'
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '网络异常'
+      return `（状态同步未完成：${msg}）`
+    }
+  }
 
   set(composerSubmittingAtom, true)
   set(composerErrorAtom, null)
@@ -1249,7 +1438,8 @@ export async function submitWorkspaceComposer(): Promise<void> {
         skipSetup,
         open: openAfter,
         projectName: project?.name ?? null,
-        recordLink
+        recordLink,
+        ...workitemMeta
       })
       if (runId !== panelRunId) return
       set(composerSubmittingAtom, false)
@@ -1264,7 +1454,12 @@ export async function submitWorkspaceComposer(): Promise<void> {
       linksMutationSeq += 1
       set(workspaceLinksAtom, res.data.links)
       closeWorkspaceComposer()
-      showFeedback('success', agent ? `已创建工作区 ${name} 并启动 ${agent}` : `已创建工作区 ${name}`)
+      const syncSuffix = await maybeSyncWorkitem()
+      if (runId !== panelRunId) return
+      showFeedback(
+        'success',
+        `${agent ? `已创建工作区 ${name} 并启动 ${agent}` : `已创建工作区 ${name}`}${syncSuffix}`
+      )
       void refreshOrcaState()
       return
     }
@@ -1282,7 +1477,8 @@ export async function submitWorkspaceComposer(): Promise<void> {
         agent,
         ...(prompt ? { prompt } : {}),
         open: openAfter,
-        recordLink
+        recordLink,
+        ...workitemMeta
       })
       if (runId !== panelRunId) return
       set(composerSubmittingAtom, false)
@@ -1294,7 +1490,12 @@ export async function submitWorkspaceComposer(): Promise<void> {
       linksMutationSeq += 1
       set(workspaceLinksAtom, res.data.links)
       closeWorkspaceComposer()
-      showFeedback('success', recordLink ? `已在工作区启动 ${agent} 并关联` : `已在工作区启动 ${agent}`)
+      const syncSuffix = await maybeSyncWorkitem()
+      if (runId !== panelRunId) return
+      showFeedback(
+        'success',
+        `${recordLink ? `已在工作区启动 ${agent} 并关联` : `已在工作区启动 ${agent}`}${syncSuffix}`
+      )
       return
     }
 
@@ -1306,7 +1507,8 @@ export async function submitWorkspaceComposer(): Promise<void> {
     }
     const res = await plugin.request('orca.linkWorkspace', {
       workitemId: target.linkableWorkitemId,
-      workspaceId
+      workspaceId,
+      ...workitemMeta
     })
     if (runId !== panelRunId) return
     set(composerSubmittingAtom, false)

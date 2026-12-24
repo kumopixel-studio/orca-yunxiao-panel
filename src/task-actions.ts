@@ -4,7 +4,8 @@
 import type {
   CodeupChangeRequestDetail,
   WorkItemDetail,
-  WorkItemSummary
+  WorkItemSummary,
+  YunxiaoStatusOption
 } from './protocol'
 
 const MAX_PROMPT_CHARS = 16000
@@ -23,6 +24,103 @@ export type WorkspaceComposerTarget = {
   initialWorkspaceId?: string
   linkableWorkitemId?: string
   enrichWorkitemId?: string
+  workitemStatusId?: string | null
+  workitemAssignedToId?: string | null
+  workitemSerial?: string | null
+}
+
+function getWorkitemBranchPrefix(
+  item: Pick<WorkItemSummary, 'categoryId' | 'workitemTypeName'>
+): 'feat' | 'fix' | 'task' {
+  const category = (item.categoryId ?? '').trim().toLowerCase()
+  const typeName = (item.workitemTypeName ?? '').trim().toLowerCase()
+  if (category === 'bug' || /缺陷|bug|故障/.test(typeName)) {
+    return 'fix'
+  }
+  if (category === 'task' || /任务|task|子任务/.test(typeName)) {
+    return 'task'
+  }
+  return 'feat'
+}
+
+export function extractSerialNumberFromText(text: string | null | undefined): string | null {
+  if (typeof text !== 'string' || !text.trim()) return null
+  const match = text.match(
+    /(?:^|[\s/_\-([【])([A-Za-z][A-Za-z0-9]{1,15}-\d{1,6})(?=$|[\s/_\-)\]】:,.;])/
+  )
+  return match ? match[1].toUpperCase() : null
+}
+
+export function isDefaultBranchName(branch: string | null | undefined): boolean {
+  if (typeof branch !== 'string') return true
+  const norm = branch.trim().toLowerCase()
+  return !norm || norm === 'main' || norm === 'master' || norm === 'head'
+}
+
+export function findInProgressStatus(
+  statuses: readonly YunxiaoStatusOption[]
+): YunxiaoStatusOption | null {
+  return (
+    statuses.find((s) => /进行中|开发中|处理中|修复中|in[\s_-]*progress|doing/i.test(s.name)) ?? null
+  )
+}
+
+export function findCompletedStatus(
+  statuses: readonly YunxiaoStatusOption[]
+): YunxiaoStatusOption | null {
+  return (
+    statuses.find((s) => /已完成|完成|已解决|已关闭|done|resolved|closed/i.test(s.name)) ??
+    statuses.find((s) => /待测试|待验收|testing|verify/i.test(s.name)) ??
+    null
+  )
+}
+
+export function buildPrDraftFromWorkitem(
+  item: WorkItemSummary | WorkItemDetail
+): { title: string; description: string } {
+  const prefix = getWorkitemBranchPrefix(item)
+  const title = `${prefix}(${item.serialNumber}): ${item.subject}`.slice(0, 200)
+  const lines: string[] = [
+    `关联云效工作项：\`${item.serialNumber}\` ${item.subject}`,
+    ''
+  ]
+  if (isDetail(item)) {
+    const rawDesc = item.description.trim()
+    if (rawDesc) {
+      const excerpt = rawDesc.length > 1500 ? `${rawDesc.slice(0, 1500).trimEnd()}\n…` : rawDesc
+      lines.push('## 需求背景')
+      lines.push(excerpt)
+      lines.push('')
+    }
+  }
+  lines.push('## 变更说明')
+  lines.push('- ')
+  lines.push('')
+  lines.push('## 验证方式')
+  lines.push('- [ ] 相关单测 / 检查已通过')
+  return { title, description: lines.join('\n') }
+}
+
+export function buildChangeRequestFixCommentsPrompt(detail: CodeupChangeRequestDetail): string {
+  const unresolved = detail.comments.filter((c) => !c.resolved && c.content.trim().length > 0)
+  const lines: string[] = [
+    `# 修复 PR #${detail.localId} 的未解决评审意见：${detail.title}`,
+    '',
+    `- 分支：\`${detail.sourceBranch}\` → \`${detail.targetBranch}\``,
+    `- 状态：${detail.status}`
+  ]
+  if (detail.projectName) lines.push(`- 仓库：${detail.projectName}`)
+  lines.push('')
+  lines.push(`## 未解决评审意见（共 ${unresolved.length} 条）`)
+  unresolved.forEach((c, idx) => {
+    const loc = c.filePath ? ` (\`${c.filePath}${c.lineNumber ? `:${c.lineNumber}` : ''}\`)` : ''
+    lines.push(`${idx + 1}. **${c.authorName}**${loc}：${c.content.trim()}`)
+  })
+  lines.push('')
+  const closing =
+    '请在当前工作区逐条处理以上未解决的代码评审意见，修改完成后运行相关测试或检查确认无回归，并按编号汇总每条意见的修改结果。'
+  lines.push(closing)
+  return capPrompt(lines.join('\n'), closing)
 }
 
 export function validateBranchName(name: string): string | null {
@@ -77,15 +175,7 @@ function capPrompt(full: string, closing: string): string {
 export function suggestBranchName(
   item: Pick<WorkItemSummary, 'serialNumber' | 'categoryId' | 'workitemTypeName'>
 ): string {
-  const category = (item.categoryId ?? '').trim().toLowerCase()
-  const typeName = (item.workitemTypeName ?? '').trim().toLowerCase()
-
-  let prefix = 'feat'
-  if (category === 'bug' || /缺陷|bug|故障/.test(typeName)) {
-    prefix = 'fix'
-  } else if (category === 'task' || /任务|task|子任务/.test(typeName)) {
-    prefix = 'task'
-  }
+  const prefix = getWorkitemBranchPrefix(item)
 
   const sanitizedSerial = (item.serialNumber ?? '')
     .trim()

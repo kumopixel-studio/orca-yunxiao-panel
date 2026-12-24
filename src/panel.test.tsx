@@ -1224,4 +1224,304 @@ describe('panel', () => {
     assert.deepEqual(view.refusals, [])
     await view.unmount()
   })
+
+  test('Phase 1: context bar stays hidden on main, detects feature branch, creates linked PR with comment, and shows linked workitem', async () => {
+    let createdCrPayload: Record<string, unknown> | null = null
+    let postedCommentPayload: Record<string, unknown> | null = null
+    const host = createConnectedHost({
+      extraRequests: {
+        'orca.getWorkspaceState': {
+          ok: true,
+          data: {
+            projects: [
+              { id: 'orca-proj-1', name: 'orca-repo', kind: 'git', hostId: 'local', path: 'C:/repo' }
+            ],
+            workspaces: [
+              {
+                id: 'ws-main',
+                name: 'main-ws',
+                kind: 'worktree',
+                projectId: 'orca-proj-1',
+                projectName: 'orca-repo',
+                branch: 'main',
+                hostId: 'local',
+                path: 'C:/repo-main'
+              },
+              {
+                id: 'ws-feat',
+                name: 'feat-core-101',
+                kind: 'worktree',
+                projectId: 'orca-proj-1',
+                projectName: 'orca-repo',
+                branch: 'feat/CORE-101',
+                hostId: 'local',
+                path: 'C:/repo-feat'
+              }
+            ],
+            focusedWorkspaceId: 'ws-main',
+            links: {}
+          }
+        },
+        'codeup.listRepos': {
+          ok: true,
+          data: {
+            repos: sampleCodeupRepos,
+            matchedRepoId: 'repo-1',
+            focusedBranch: 'feat/CORE-101'
+          }
+        },
+        'codeup.listBranches': {
+          ok: true,
+          data: {
+            branches: [
+              { name: 'main', defaultBranch: true, protectedBranch: true },
+              { name: 'feat/CORE-101', defaultBranch: false, protectedBranch: false }
+            ]
+          }
+        },
+        'codeup.listChangeRequests': {
+          ok: true,
+          data: {
+            items: [],
+            pagination: {
+              page: 1,
+              perPage: 20,
+              total: 0,
+              totalPages: 0,
+              nextPage: null,
+              hasNextPage: false,
+              hitWindowLimit: false
+            }
+          }
+        },
+        'codeup.createChangeRequest': (input: unknown) => {
+          createdCrPayload = input as Record<string, unknown>
+          return {
+            ok: true,
+            data: {
+              ...sampleCr,
+              localId: '99',
+              title: String((input as { title: string }).title),
+              sourceBranch: 'feat/CORE-101',
+              targetBranch: 'main'
+            }
+          }
+        },
+        'codeup.getChangeRequestDetail': {
+          ok: true,
+          data: {
+            ...sampleCrDetail,
+            localId: '99',
+            title: 'feat(CORE-101): 支持订单批量导出',
+            sourceBranch: 'feat/CORE-101',
+            targetBranch: 'main'
+          }
+        },
+        'yunxiao.createComment': (input: unknown) => {
+          postedCommentPayload = input as Record<string, unknown>
+          return { ok: true, data: { id: 'cm-link-1' } }
+        }
+      }
+    })
+
+    const view = await mount(panel, { host })
+    // Hidden on main with no links.
+    assert.equal(view.find({ role: 'button', text: '查看需求' }), null)
+
+    // Switch focused workspace to feature branch feat/CORE-101 -> infers CORE-101!
+    await view.emit('workspace.changed', {
+      context: { workspaceId: 'ws-feat', branch: 'feat/CORE-101', displayName: 'feat-core-101', terminals: [] }
+    })
+    assert.ok(view.find({ role: 'button', text: '查看需求' }))
+    assert.ok(view.find({ role: 'button', text: '发起 PR' }))
+
+    // Click 发起 PR from context bar -> prefilled title/desc + workitem context box.
+    await view.press({ role: 'button', text: '发起 PR' })
+    assert.equal(view.valueOf({ label: 'PR 标题' }), 'feat(CORE-101): 支持订单批量导出')
+    assert.ok(view.find({ text: /关联工作项：/ }))
+    await view.toggle({ label: '创建 PR 后在工作项下发表关联评论' })
+    await view.press({ role: 'button', text: '创建 PR' })
+
+    assert.equal(createdCrPayload?.sourceBranch, 'feat/CORE-101')
+    assert.equal(postedCommentPayload?.workitemId, 'wi-1')
+    assert.ok(String(postedCommentPayload?.content).includes('PR #99'))
+    // Lands on PR detail showing linked workitem!
+    assert.ok(view.find({ text: /关联工作项/ }))
+    assert.ok(view.find({ role: 'button', text: '查看工作项' }))
+    // PR link persisted in storage.
+    const savedPrLinks = host.data().storage['yunxiao.prLinks'] as Record<string, unknown[]>
+    assert.equal(savedPrLinks['wi-1'].length, 1)
+
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.warnings, [])
+    assert.deepEqual(view.refusals, [])
+    await view.unmount()
+  })
+
+  test('Phase 1: workspace composer opt-in sync updates workitem status and assignee and persists pref', async () => {
+    const updateCalls: Record<string, unknown>[] = []
+    const host = createConnectedHost({
+      onSearch: () => ({
+        ok: true,
+        data: {
+          items: [
+            {
+              ...sampleItems[0],
+              statusId: 'st-todo',
+              statusName: '待处理',
+              assignedToId: 'u-2',
+              assignedToName: '李娜'
+            }
+          ],
+          pagination: {
+            page: 1,
+            perPage: 20,
+            total: 1,
+            totalPages: 1,
+            nextPage: null,
+            hasNextPage: false,
+            hitWindowLimit: false
+          },
+          observedStatuses: [
+            { id: 'st-todo', name: '待处理' },
+            { id: 'st-doing', name: '进行中' },
+            { id: 'st-done', name: '已完成' }
+          ]
+        }
+      }),
+      extraRequests: {
+        'orca.createWorkspaceFromWorkitem': () => ({
+          ok: true,
+          data: {
+            workspaceId: 'ws-sync-1',
+            terminalId: 't-1',
+            link: {
+              workspaceId: 'ws-sync-1',
+              name: 'feat/CORE-101',
+              branch: 'feat/CORE-101',
+              projectName: 'orca-repo',
+              linkedAt: Date.now(),
+              workitemSerial: 'CORE-101',
+              workitemSubject: '支持订单批量导出'
+            },
+            links: {}
+          }
+        }),
+        'yunxiao.updateWorkitem': (input: unknown) => {
+          updateCalls.push(input as Record<string, unknown>)
+          return { ok: true, data: { updated: true } }
+        }
+      }
+    })
+
+    const view = await mount(panel, { host })
+    await view.press({ label: '创建工作区 CORE-101' })
+    await view.toggle({ label: /同时将工作项设为「进行中」并指派给我/ })
+    await view.press({ role: 'button', text: '创建工作区并启动 Agent' })
+
+    assert.equal(updateCalls.length, 1)
+    assert.deepEqual(updateCalls[0], {
+      workitemId: 'wi-1',
+      status: 'st-doing',
+      assignedTo: 'u-1'
+    })
+    const savedPrefs = host.data().storage['yunxiao.prefs'] as Record<string, unknown>
+    assert.equal(savedPrefs.syncWorkitemOnStart, true)
+
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.warnings, [])
+    assert.deepEqual(view.refusals, [])
+    await view.unmount()
+  })
+
+  test('Phase 1: PR detail fixes unresolved inline comments with Agent and shows post-merge completion bar', async () => {
+    let launchedPrompt = ''
+    let followupUpdate: Record<string, unknown> | null = null
+    let followupComment: Record<string, unknown> | null = null
+    const prWithInline: CodeupChangeRequestDetail = {
+      ...sampleCrDetail,
+      sourceBranch: 'feat/CORE-101',
+      title: 'feat(CORE-101): 支持订单批量导出',
+      comments: [
+        {
+          id: 'ic-1',
+          authorName: '李娜',
+          content: '请补充空数组边界检查',
+          commentType: 'INLINE_COMMENT',
+          filePath: 'src/export.ts',
+          lineNumber: 28,
+          resolved: false,
+          createdAt: 1700086400000
+        }
+      ]
+    }
+    const host = createConnectedHost({
+      prefs: { activeModule: 'pr' },
+      extraRequests: {
+        'codeup.listRepos': {
+          ok: true,
+          data: { repos: sampleCodeupRepos, matchedRepoId: 'repo-1', focusedBranch: 'feat/CORE-101' }
+        },
+        'codeup.listChangeRequests': {
+          ok: true,
+          data: {
+            items: [prWithInline],
+            pagination: {
+              page: 1,
+              perPage: 20,
+              total: 1,
+              totalPages: 1,
+              nextPage: null,
+              hasNextPage: false,
+              hitWindowLimit: false
+            }
+          }
+        },
+        'codeup.getChangeRequestDetail': { ok: true, data: prWithInline },
+        'codeup.mergeChangeRequest': {
+          ok: true,
+          data: { ...prWithInline, status: 'MERGED' }
+        },
+        'orca.launchAgentInWorkspace': (input: unknown) => {
+          launchedPrompt = String((input as { prompt?: string }).prompt ?? '')
+          return { ok: true, data: { terminalId: 'term-fix', links: {} } }
+        },
+        'yunxiao.updateWorkitem': (input: unknown) => {
+          followupUpdate = input as Record<string, unknown>
+          return { ok: true, data: { updated: true } }
+        },
+        'yunxiao.createComment': (input: unknown) => {
+          followupComment = input as Record<string, unknown>
+          return { ok: true, data: { id: 'cm-merge' } }
+        }
+      }
+    })
+
+    const view = await mount(panel, { host })
+    await view.press({ text: 'feat(CORE-101): 支持订单批量导出' })
+
+    // Fix unresolved comments with Agent.
+    await view.press({ role: 'button', text: '让 Agent 改评审意见 (1)' })
+    await view.press({ role: 'button', text: '启动 Agent' })
+    assert.ok(launchedPrompt.includes('src/export.ts:28'))
+    assert.ok(launchedPrompt.includes('请补充空数组边界检查'))
+
+    // Merge PR -> post-merge completion bar resolves CORE-101 and updates status + comment.
+    await view.toggle({ label: '合并 PR（不可逆操作）' })
+    await view.toggle({ label: '我确认执行合并操作' })
+    await view.press({ role: 'button', text: '合并 PR' })
+
+    assert.ok(view.find({ text: /PR #42 已合并 · 收尾提示/ }))
+    await view.toggle({ label: '同时在工作项下记录合并评论' })
+    await view.press({ role: 'button', text: '同步更新工作项' })
+
+    assert.deepEqual(followupUpdate, { workitemId: 'wi-1', status: 'st-done' })
+    assert.equal(followupComment?.workitemId, 'wi-1')
+    assert.ok(String(followupComment?.content).includes('已合并 PR #42'))
+
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.warnings, [])
+    assert.deepEqual(view.refusals, [])
+    await view.unmount()
+  })
 })

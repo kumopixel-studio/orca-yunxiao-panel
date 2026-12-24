@@ -23,6 +23,12 @@ import {
   type KeyValueItem
 } from 'orca'
 import {
+  codeupPrsAtom,
+  getCrStatusMeta,
+  navigateToChangeRequest,
+  openCreatePrFromWorkitem
+} from '../codeup-state'
+import {
   closeDetail,
   commentDraftAtom,
   commentErrorAtom,
@@ -37,10 +43,12 @@ import {
   getStatusTone,
   mergeAssigneeOptions,
   mergeStatusOptions,
+  normalizePrLinks,
   observedStatusesAtom,
   openLinkedWorkspace,
   openWorkspaceComposer,
   orgMembersAtom,
+  prLinksAtom,
   refreshDetail,
   submitComment,
   unlinkWorkitemWorkspace,
@@ -66,9 +74,33 @@ export function WorkItemDetailView() {
   const members = read(orgMembersAtom)
   const workitems = read(workitemsAtom)
   const currentUser = read(currentUserAtom)
-  const updating = read(workitemUpdatingAtom)
+  const workitemUpdating = read(workitemUpdatingAtom)
   const updateError = read(workitemUpdateErrorAtom)
   const linked = detail ? (allLinks[detail.id] ?? []) : []
+  const allPrLinks = normalizePrLinks(read(prLinksAtom))
+  const codeupPrs = read(codeupPrsAtom)
+  const linkedBranches = new Set(linked.map((lw) => lw.branch).filter((b): b is string => Boolean(b)))
+  const linkedPrMap = new Map<string, { repoId: string; localId: string; title: string; status: string }>()
+  if (detail) {
+    for (const p of allPrLinks[detail.id] ?? []) {
+      linkedPrMap.set(`${p.repoId}:${p.localId}`, p)
+    }
+    for (const mr of codeupPrs) {
+      if (mr.sourceBranch && linkedBranches.has(mr.sourceBranch)) {
+        const key = `${mr.projectId}:${mr.localId}`
+        if (!linkedPrMap.has(key)) {
+          linkedPrMap.set(key, {
+            repoId: mr.projectId,
+            localId: mr.localId,
+            title: mr.title,
+            status: mr.status
+          })
+        }
+      }
+    }
+  }
+  const linkedPrs = Array.from(linkedPrMap.values())
+  const updating = workitemUpdating
 
   const headerBar = (
     <SubViewHeader
@@ -225,6 +257,14 @@ export function WorkItemDetailView() {
           )}
           <Button
             size="sm"
+            variant="outline"
+            icon="branch"
+            onPress={() => openCreatePrFromWorkitem(detail, linked[0]?.branch ?? undefined)}
+          >
+            发起 PR
+          </Button>
+          <Button
+            size="sm"
             variant="ghost"
             icon="copy"
             onPress={() => void copySerialNumber(detail.serialNumber)}
@@ -279,6 +319,35 @@ export function WorkItemDetailView() {
               </Row>
             </Row>
           ))}
+        </Box>
+      ) : null}
+
+      {linkedPrs.length > 0 ? (
+        <Box border radius="md" padding="sm" background="muted" gap="xs">
+          <Text size="xs" weight="semibold">
+            {`关联 PR（${linkedPrs.length}）`}
+          </Text>
+          {linkedPrs.map((pr) => {
+            const prMeta = getCrStatusMeta(pr.status)
+            return (
+              <Row key={`${pr.repoId}:${pr.localId}`} justify="between" align="center" gap="xs">
+                <Row gap="xs" align="center" wrap>
+                  <Code>{`#${pr.localId}`}</Code>
+                  <Badge tone={prMeta.tone}>{prMeta.label}</Badge>
+                  <Text size="xs" truncate>
+                    {pr.title}
+                  </Text>
+                </Row>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  onPress={() => navigateToChangeRequest(pr.repoId, pr.localId)}
+                >
+                  查看 PR
+                </Button>
+              </Row>
+            )
+          })}
         </Box>
       ) : null}
 
