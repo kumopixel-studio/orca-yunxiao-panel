@@ -2,6 +2,7 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import { copyToClipboard as defaultCopyToClipboard } from '../clipboard'
 import { createCodeupClient } from '../codeup-client'
+import { createDevopsClient } from '../devops-client'
 import { createFlowClient } from '../flow-client'
 import {
   isLocalHost,
@@ -54,6 +55,9 @@ export type Credentials = {
   defaultAgent: string
   enableNotifications: boolean
   autoRefreshOnTrigger: boolean
+  enableHooksEnvInjection: boolean
+  enableMcpTokenBridge: boolean
+  enablePromptAutoEnrich: boolean
   promptTemplates: PromptTemplates
 }
 
@@ -235,6 +239,7 @@ export type WorkerContext = {
     client: ReturnType<typeof createYunxiaoClient>
     codeupClient: ReturnType<typeof createCodeupClient>
     flowClient: ReturnType<typeof createFlowClient>
+    devopsClient: ReturnType<typeof createDevopsClient>
   }
   writeClipboard(text: string): Promise<void>
   readGitOrigin(cwd: string): Promise<string | null>
@@ -263,7 +268,7 @@ export type WorkerContext = {
   }>
   updateStatusBar(patch: {
     text?: string
-    icon?: 'layers' | 'bot' | 'warning' | 'error' | 'check' | 'branch' | 'rocket'
+    icon?: 'layers' | 'bot' | 'warning' | 'error' | 'check' | 'branch' | 'rocket' | 'upload'
     tone?: 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
     tooltip?: string
     visible?: boolean
@@ -316,7 +321,8 @@ export function createWorkerContext(orca: OrcaWorkerApi, deps: WorkerDeps): Work
     cachedClients = {
       client: createYunxiaoClient(opts),
       codeupClient: createCodeupClient(opts),
-      flowClient: createFlowClient(opts)
+      flowClient: createFlowClient(opts),
+      devopsClient: createDevopsClient(opts)
     }
     return cachedClients
   }
@@ -365,6 +371,9 @@ export function createWorkerContext(orca: OrcaWorkerApi, deps: WorkerDeps): Work
       defaultAgent: typeof rawAgent === 'string' && rawAgent.trim() ? rawAgent.trim() : 'claude',
       enableNotifications: allSettings?.enableNotifications !== false,
       autoRefreshOnTrigger: allSettings?.autoRefreshOnTrigger !== false,
+      enableHooksEnvInjection: allSettings?.enableHooksEnvInjection !== false,
+      enableMcpTokenBridge: allSettings?.enableMcpTokenBridge === true,
+      enablePromptAutoEnrich: allSettings?.enablePromptAutoEnrich === true,
       promptTemplates: {
         workitem:
           typeof allSettings?.promptTemplateWorkitem === 'string'

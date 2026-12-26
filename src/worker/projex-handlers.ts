@@ -57,6 +57,9 @@ export function registerProjexHandlers(ctx: WorkerContext): void {
       defaultAgent: creds.defaultAgent,
       enableNotifications: creds.enableNotifications,
       autoRefreshOnTrigger: creds.autoRefreshOnTrigger,
+      enableHooksEnvInjection: creds.enableHooksEnvInjection,
+      enableMcpTokenBridge: creds.enableMcpTokenBridge,
+      enablePromptAutoEnrich: creds.enablePromptAutoEnrich,
       promptTemplates: creds.promptTemplates,
       activeProfileId: profileState.activeProfileId,
       profiles: profileState.profiles

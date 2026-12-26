@@ -763,14 +763,29 @@ export function ChangeRequestDetailView() {
                     </Row>
                     {inlineTarget && inlineTarget.filePath === filePath ? (
                       <Box border="accent" radius="md" padding="xs" background="muted" gap="xs">
-                        <Input
-                          label="行号"
-                          value={inlineTarget.lineNumber}
-                          disabled={inlineSubmitting}
-                          onChange={(val) =>
-                            set(crInlineTargetAtom, { ...inlineTarget, lineNumber: val })
-                          }
-                        />
+                        <Row gap="xs">
+                          <Box grow>
+                            <Input
+                              label="起始行号"
+                              value={inlineTarget.lineNumber}
+                              disabled={inlineSubmitting}
+                              onChange={(val) =>
+                                set(crInlineTargetAtom, { ...inlineTarget, lineNumber: val })
+                              }
+                            />
+                          </Box>
+                          <Box grow>
+                            <Input
+                              label="结束行号（可选）"
+                              placeholder="多行范围"
+                              value={inlineTarget.endLineNumber ?? ''}
+                              disabled={inlineSubmitting}
+                              onChange={(val) =>
+                                set(crInlineTargetAtom, { ...inlineTarget, endLineNumber: val })
+                              }
+                            />
+                          </Box>
+                        </Row>
                         <Textarea
                           label="行内评论内容"
                           rows={2}

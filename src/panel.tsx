@@ -2,6 +2,7 @@
 import {
   Box,
   Button,
+  Callout,
   Heading,
   IconButton,
   on,
@@ -37,6 +38,7 @@ import { CodeupView } from './components/CodeupView'
 import { ConnectView } from './components/ConnectView'
 import { CreateChangeRequestView } from './components/CreateChangeRequestView'
 import { CreateWorkitemView } from './components/CreateWorkitemView'
+import { DevOpsView } from './components/DevOpsView'
 import { DiagnosticsView } from './components/DiagnosticsView'
 import { FilterToolbar } from './components/FilterToolbar'
 import { FlowView } from './components/FlowView'
@@ -80,6 +82,7 @@ import {
   listLoadingAtom,
   needsReauthAtom,
   normalizePrefs,
+  offlineBannerAtom,
   openCreateWorkitem,
   openDetail,
   openReauth,
@@ -172,6 +175,18 @@ export function setup(ctx: PanelContext): () => void {
         status.toUpperCase() === 'SUCCESS' ? 'success' : 'error',
         `流水线 ${pipelineName} #${runId} 已结束：${status}`
       )
+    }),
+    plugin.on('yunxiao.gitPushed', ({ serial }) => {
+      if (ctx.signal.aborted) return
+      showFeedback(
+        'info',
+        serial ? `检测到 ${serial} 代码已推送，可一键发起 PR` : '检测到代码已推送，可一键发起 PR'
+      )
+    }),
+    plugin.on('yunxiao.workitemAutoLinked', ({ serial }) => {
+      if (ctx.signal.aborted) return
+      showFeedback('success', `已自动关联当前工作区至工作项 ${serial}`)
+      void refreshOrcaState()
     })
   )
 
@@ -218,6 +233,7 @@ export default function Panel() {
   const accountMenuOpen = read(accountMenuOpenAtom)
   const confirmDisconnect = read(confirmDisconnectAtom)
   const activeToolView = read(activeToolViewAtom)
+  const offlineBanner = read(offlineBannerAtom)
 
   if (booting) {
     return (
@@ -269,6 +285,14 @@ export default function Panel() {
       <Stack gap="sm">
         <FeedbackBanner />
         <BatchDispatchView />
+      </Stack>
+    )
+  }
+  if (activeToolView === 'devops') {
+    return (
+      <Stack gap="sm">
+        <FeedbackBanner />
+        <DevOpsView />
       </Stack>
     )
   }
@@ -486,6 +510,17 @@ export default function Panel() {
                 <Button
                   size="xs"
                   variant="outline"
+                  icon="package"
+                  onPress={() => {
+                    set(accountMenuOpenAtom, false)
+                    openToolView('devops')
+                  }}
+                >
+                  DevOps 服务
+                </Button>
+                <Button
+                  size="xs"
+                  variant="outline"
                   icon="settings"
                   onPress={() => {
                     set(accountMenuOpenAtom, false)
@@ -514,6 +549,12 @@ export default function Panel() {
       ) : null}
 
       <FeedbackBanner />
+
+      {offlineBanner ? (
+        <Callout tone="warning" title="离线缓存模式" icon="warning">
+          {offlineBanner}
+        </Callout>
+      ) : null}
 
       <WorkspaceContextBar />
 

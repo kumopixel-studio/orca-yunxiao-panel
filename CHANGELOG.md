@@ -1,5 +1,27 @@
 # Changelog
 
+## v1.0.0 (2026-12-26)
+- **聚焦收件箱彻底修复（消除过时/无法删除/无法完成）**：
+  - Flow CI 失败聚合改为拉取最近运行（`status: 'all'`）并按 `pipelineId` 仅保留**最新一次且 14 天内失败**的记录，彻底消除已被修复或数周前的历史失败噪声。
+  - 分配给我的工作项默认过滤已完成/已关闭/已解决等终态条目，提供「显示已完成 (N)」切换按钮。
+  - 所有聚焦卡片新增持久化**「删除/忽略」**（`yunxiao.focusDismissed`），底部提供「恢复全部」。
+  - 工作项与并行推进工作区卡片新增一键**「标记完成」**（调用 `yunxiao.updateWorkitem` 并可自动解除失效关联）与**「移除关联」**（`orca.unlinkWorkspace`）。
+  - 并行工作区自动检测已不存在的本地工作区并标红「工作区已失效」，顶部新增一键**「清理过时」**。
+- **原生 MCP Server 与 Orca 生命周期 Hooks**：
+  - 声明 `contributes.mcpServers` 注册内置云效 MCP Server（`alibabacloud-devops-mcp-server`），零明文密钥；「多组织与模板」页新增官方远程 MCP URL 复制与开关指引。
+  - 新增 4 个 `onError: "pass"` 生命周期 Hooks：`workspace.create.after`（按分支编号自动关联工作项）、`agent.launch.before`（注入 `YUNXIAO_ORG_ID` / `YUNXIAO_WORKITEM_ID` / `YUNXIAO_SERIAL`，可选显式开启 `enableMcpTokenBridge` 桥接 PAT）、`agent.prompt.before`（可选自动附加工作项摘要）、`agent.tool.after`（检测 `git push` 完成并提示发起 PR）。
+- **Flow 人工卡点审批与产物 + Codeup 深度增强**：
+  - Flow 流水线运行详情支持 `WAIT`/`WAITING`/`MANUAL`/`INIT` 人工卡点操作（通过审批 / 拒绝 / 手动触发 / 跳过）以及构建产物列表展示与下载/复制路径。
+  - Codeup 代码库新增懒加载「提交历史」与「保护分支规则」视图；PR 行内评论支持可选结束行号（多行范围标记）。
+- **全新 DevOps 扩展服务（TestHub / AppStack / Packages）**：
+  - 新增「DevOps 扩展服务」工具视图：测试管理（用例库查询 / 测试计划浏览 / 一键让 Agent 生成自动化测试）、应用交付（应用列表 / 环境与发布单状态）、制品仓库（仓库类型筛选 / 制品坐标一键复制），403/404 优雅降级并附权限提示。
+- **体验、快捷键、SVG 品牌图标、SWR 离线缓存与宽屏研发看板**：
+  - 更新侧栏面板为内联 SVG 品牌云盾图标，新增全局/工作区快捷键（`Mod+Shift+Y`、`Mod+Alt+P`、`Mod+Alt+F`）。
+  - 新增轻量级本地 SWR 离线缓存（`yunxiao.swrCache`），断网时自动展示快照并提示离线横幅。
+  - 新增 `.yunxiao-board.json` 宽屏交互自定义编辑器（`editor/board.html`）与新建文件模板，支持**迭代看板 / 双栏 Diff / 流水线 DAG** 三视图及实时同步云效数据。
+- **Catalog 就绪与自动发布 CI**：
+  - 补全 `author` / `repository` / `homepage` 元数据，`engines.orca` 升级至 `>=1.4.276`；GitHub Actions 新增 tag 触发的自动打包发布 Release 任务。
+
 ## v0.6.0 (2026-12-26)
 - **聚焦收件箱（My Focus）**：新增跨模块「聚焦」页签，聚合阻塞（等待确认的 Agent、冲突/未解决评论 PR、失败 CI）、并行推进工作区、待我评审 PR 与分配给我的工作项。
 - **Agent 实时感知与后台闭环**：订阅 `agent.status.changed`、`workspace.changed`，新增状态栏摘要（`statusBarItems`）、命令面板快捷入口（5 个命令）、桌面通知与触发流水线后台完成监听。

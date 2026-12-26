@@ -26,6 +26,7 @@ import {
   activeRunKeyAtom,
   closePipelineJobLog,
   closePipelineRunDetail,
+  executePipelineJobAction,
   exportFullJobLog,
   flowAutoRefreshAtom,
   flowConfirmStopJobIdAtom,
@@ -186,6 +187,50 @@ export function PipelineRunDetailView() {
         <KeyValue label="运行概览" items={metaItems} />
       </Box>
 
+      {detail.artifacts && detail.artifacts.length > 0 ? (
+        <Collapsible title={`构建产物（${detail.artifacts.length}）`} defaultOpen={false}>
+          <Stack gap="xs">
+            {detail.artifacts.map((art, idx) => {
+              const safeUrl = isSafeExternalUrl(art.url)
+              return (
+                <Box key={`${art.name}-${idx}`} border radius="md" padding="xs" background="card" gap="xs">
+                  <Row justify="between" align="center" gap="xs">
+                    <Stack gap="none">
+                      <Text size="xs" weight="medium">
+                        {art.name}
+                      </Text>
+                      {art.filePath ? <Code>{art.filePath}</Code> : null}
+                    </Stack>
+                    <Row gap="xs">
+                      {art.filePath ? (
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          icon="copy"
+                          onPress={() => void copyTextWithFeedback(art.filePath!, '产物路径')}
+                        >
+                          复制路径
+                        </Button>
+                      ) : null}
+                      {safeUrl ? (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          icon="download"
+                          onPress={() => void openSafeExternalUrl(safeUrl)}
+                        >
+                          下载
+                        </Button>
+                      ) : null}
+                    </Row>
+                  </Row>
+                </Box>
+              )
+            })}
+          </Stack>
+        </Collapsible>
+      ) : null}
+
       <Separator />
 
       <Stack gap="xs">
@@ -225,6 +270,7 @@ export function PipelineRunDetailView() {
                   const jobMeta = getFlowStatusMeta(job.status)
                   const isRunning = isFlowActiveStatus(job.status)
                   const isFailed = isFlowFailedStatus(job.status)
+                  const isWaitingGate = /^(WAIT|WAITING|MANUAL|INIT)$/i.test(job.status)
                   const isBusy = busyJobId === job.id
                   const showingLog = activeLogJobId === job.id
                   const confirmingStop = confirmStopJobId === job.id
@@ -293,6 +339,47 @@ export function PipelineRunDetailView() {
                           >
                             终止
                           </Button>
+                        ) : null}
+                        {isWaitingGate ? (
+                          <Row gap="xs" wrap align="center">
+                            <Button
+                              size="xs"
+                              variant="solid"
+                              tone="success"
+                              icon="check"
+                              disabled={isBusy}
+                              onPress={() => void executePipelineJobAction(job.id, 'pass')}
+                            >
+                              通过审批
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              tone="danger"
+                              icon="close"
+                              disabled={isBusy}
+                              onPress={() => void executePipelineJobAction(job.id, 'refuse')}
+                            >
+                              拒绝
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              icon="play"
+                              disabled={isBusy}
+                              onPress={() => void executePipelineJobAction(job.id, 'start')}
+                            >
+                              手动触发
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              disabled={isBusy}
+                              onPress={() => void executePipelineJobAction(job.id, 'skip')}
+                            >
+                              跳过
+                            </Button>
+                          </Row>
                         ) : null}
                         {isBusy ? <Spinner label="正在执行…" /> : null}
                       </Row>

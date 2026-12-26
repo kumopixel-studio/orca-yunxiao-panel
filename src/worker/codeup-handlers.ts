@@ -241,6 +241,9 @@ export function registerCodeupHandlers(ctx: WorkerContext): void {
         toPatchSetBizId: input.toPatchSetBizId?.trim() || input.patchSetBizId.trim(),
         filePath: input.filePath.trim(),
         lineNumber: Number.isFinite(input.lineNumber) ? input.lineNumber : 1,
+        ...(typeof input.endLineNumber === 'number' && Number.isFinite(input.endLineNumber)
+          ? { endLineNumber: input.endLineNumber }
+          : {}),
         signal
       })
       return { ok: true, data: res }
@@ -456,6 +459,53 @@ export function registerCodeupHandlers(ctx: WorkerContext): void {
         commits,
         diffStat
       }
+    }
+  })
+
+  orca.panels.handle('codeup.listCommits', async (input, { signal }) => {
+    const creds = await ctx.readCredentials()
+    if (!creds.organizationId || !creds.token) return notConfiguredResult()
+    const repoId = typeof input?.repoId === 'string' ? input.repoId.trim() : ''
+    if (!repoId) {
+      return { ok: false, error: { code: 'invalid_input', message: '请选择代码库。', retryable: false } }
+    }
+    try {
+      const { codeupClient } = ctx.getClients(creds.apiBaseUrl)
+      const items = await codeupClient.listCommits(creds.organizationId, creds.token, repoId, {
+        refName: input.refName,
+        search: input.search,
+        page: input.page,
+        perPage: input.perPage,
+        signal
+      })
+      return { ok: true, data: { items } }
+    } catch (err) {
+      const error = toYunxiaoError(err, creds.token)
+      orca.log(`加载提交历史失败（${error.code}）：${error.message}`)
+      return { ok: false, error }
+    }
+  })
+
+  orca.panels.handle('codeup.listProtectedBranches', async (input, { signal }) => {
+    const creds = await ctx.readCredentials()
+    if (!creds.organizationId || !creds.token) return notConfiguredResult()
+    const repoId = typeof input?.repoId === 'string' ? input.repoId.trim() : ''
+    if (!repoId) {
+      return { ok: false, error: { code: 'invalid_input', message: '请选择代码库。', retryable: false } }
+    }
+    try {
+      const { codeupClient } = ctx.getClients(creds.apiBaseUrl)
+      const items = await codeupClient.listProtectedBranches(
+        creds.organizationId,
+        creds.token,
+        repoId,
+        signal
+      )
+      return { ok: true, data: { items } }
+    } catch (err) {
+      const error = toYunxiaoError(err, creds.token)
+      orca.log(`加载保护分支规则失败（${error.code}）：${error.message}`)
+      return { ok: false, error }
     }
   })
 }

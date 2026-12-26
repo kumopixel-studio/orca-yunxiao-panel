@@ -12,7 +12,9 @@ import {
   STORAGE_WORKSPACE_LINKS_KEY,
   type WorkerDeps
 } from './worker/context'
+import { registerDevopsHandlers } from './worker/devops-handlers'
 import { registerFlowHandlers } from './worker/flow-handlers'
+import { registerWorkerHooks } from './worker/hooks'
 import { registerOrcaHandlers } from './worker/orca-handlers'
 import { registerProjexHandlers } from './worker/projex-handlers'
 
@@ -29,8 +31,10 @@ export function createActivate(deps: WorkerDeps = {}): Activate {
     registerProjexHandlers(ctx)
     registerCodeupHandlers(ctx)
     registerFlowHandlers(ctx)
+    registerDevopsHandlers(ctx)
     registerOrcaHandlers(ctx)
     registerBackgroundFeatures(ctx)
+    registerWorkerHooks(ctx)
   }
 }
 

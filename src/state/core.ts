@@ -21,6 +21,7 @@ import {
   type PromptTemplates,
   type SortDirection,
   type SortField,
+  type SwrCacheSnapshot,
   type ToolView,
   type ViewMode,
   type WorkitemCategory,
@@ -64,6 +65,13 @@ export const webBaseUrlAtom = atom<string>('')
 export const defaultAgentAtom = atom<string>('claude')
 export const enableNotificationsAtom = atom<boolean>(true)
 export const autoRefreshOnTriggerAtom = atom<boolean>(true)
+export const enableHooksEnvInjectionAtom = atom<boolean>(true)
+export const enableMcpTokenBridgeAtom = atom<boolean>(false)
+export const enablePromptAutoEnrichAtom = atom<boolean>(false)
+export const swrCacheAtom = atom<SwrCacheSnapshot | null>('yunxiao.swrCache', null, {
+  persist: 'storage'
+})
+export const offlineBannerAtom = atom<string | null>(null)
 export const promptTemplatesAtom = atom<PromptTemplates>({ workitem: '', review: '', debug: '' })
 export const profilesAtom = atom<YunxiaoProfile[]>([])
 export const activeProfileIdAtom = atom<string | null>(null)
@@ -369,4 +377,27 @@ export function updateLinkedPrStatus(repoId: string, localId: string, status: st
     })
   }
   if (changed) set(prLinksAtom, next)
+}
+
+export function saveSwrCachePatch(
+  organizationId: string,
+  patch: Omit<Partial<SwrCacheSnapshot>, 'updatedAt' | 'organizationId'>
+): void {
+  const org = organizationId.trim()
+  if (!org) return
+  const existing = read(swrCacheAtom)
+  const base: SwrCacheSnapshot =
+    existing && existing.organizationId === org
+      ? existing
+      : { updatedAt: Date.now(), organizationId: org }
+  const next: SwrCacheSnapshot = {
+    ...base,
+    organizationId: org,
+    updatedAt: Date.now(),
+    ...(patch.projects ? { projects: patch.projects.slice(0, 30) } : {}),
+    ...(patch.workitems ? { workitems: patch.workitems.slice(0, 30) } : {}),
+    ...(patch.prs ? { prs: patch.prs.slice(0, 20) } : {}),
+    ...(patch.pipelines ? { pipelines: patch.pipelines.slice(0, 20) } : {})
+  }
+  set(swrCacheAtom, next)
 }

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>云效研发看板</title>
+    <link rel="stylesheet" href="board.css" />
+  </head>
+  <body>
+    <header class="toolbar">
+      <div class="title-group">
+        <h1 id="board-title">云效研发看板</h1>
+        <span id="board-meta" class="meta"></span>
+      </div>
+      <nav class="tabs" role="tablist" aria-label="看板视图">
+        <button type="button" class="tab-btn" data-tab="kanban" role="tab">迭代看板</button>
+        <button type="button" class="tab-btn" data-tab="diff" role="tab">双栏 Diff</button>
+        <button type="button" class="tab-btn" data-tab="dag" role="tab">流水线 DAG</button>
+      </nav>
+      <div class="actions">
+        <button type="button" id="sync-btn" class="primary-btn">同步云效实时数据</button>
+      </div>
+    </header>
+    <div id="status-bar" class="status-bar hidden" role="status"></div>
+    <main id="app-root" class="main"></main>
+    <script src="board.js"></script>
+  </body>
+</html>

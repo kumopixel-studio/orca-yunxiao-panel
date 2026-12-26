@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "title": "云效研发看板",
+  "activeTab": "kanban",
+  "updatedAt": 0,
+  "projectId": null,
+  "columns": [
+    { "id": "todo", "title": "待处理", "items": [] },
+    { "id": "doing", "title": "进行中", "items": [] },
+    { "id": "review", "title": "测试/评审", "items": [] },
+    { "id": "done", "title": "已完成", "items": [] }
+  ],
+  "diffs": [],
+  "pipelineRun": null
+}

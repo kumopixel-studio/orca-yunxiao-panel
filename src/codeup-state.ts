@@ -4,22 +4,27 @@ import { atom, files, plugin, read, set, type Tone } from 'orca'
 import {
   closeDetail,
   EMPTY_PAGINATION,
+  formatDateTime,
   getPrefs,
   handleUnauthorized,
   loadOrgMembers,
   mergeStatusOptions,
   normalizePrLinks,
   observedStatusesAtom,
+  offlineBannerAtom,
   openWorkspaceComposerForTarget,
   orcaAgentsByWorkspaceAtom,
   orcaWorkspacesAtom,
+  orgIdInputAtom,
   pageSizeAtom,
   patchPrefs,
   prLinksAtom,
   promptTemplatesAtom,
   recordWorkitemPrLink,
+  saveSwrCachePatch,
   setActiveModule,
   showFeedback,
+  swrCacheAtom,
   transitionWorkitemFromExternal,
   updateLinkedPrStatus,
   workflowStatusesAtom,
@@ -30,8 +35,10 @@ import type {
   CodeupBranch,
   CodeupChangeRequest,
   CodeupChangeRequestDetail,
+  CodeupCommit,
   CodeupGitPreflight,
   CodeupMergeType,
+  CodeupProtectedBranch,
   CodeupRepo,
   CodeupRoleFilter,
   CodeupStateFilter,
@@ -78,8 +85,18 @@ export const crCommentDraftAtom = atom<string>('')
 export const crCommentSubmittingAtom = atom<boolean>(false)
 export const crCommentErrorAtom = atom<string | null>(null)
 export const crCommentFilterAtom = atom<'all' | 'unresolved'>('all')
-export const crInlineTargetAtom = atom<{ filePath: string; lineNumber: string; content: string } | null>(null)
+export const crInlineTargetAtom = atom<{
+  filePath: string
+  lineNumber: string
+  endLineNumber?: string
+  content: string
+} | null>(null)
 export const crInlineSubmittingAtom = atom<boolean>(false)
+export const codeupExtraPanelAtom = atom<'commits' | 'protected' | null>(null)
+export const codeupCommitsAtom = atom<CodeupCommit[]>([])
+export const codeupCommitsLoadingAtom = atom<boolean>(false)
+export const codeupProtectedBranchesAtom = atom<CodeupProtectedBranch[]>([])
+export const codeupProtectedLoadingAtom = atom<boolean>(false)
 export const crConfirmCloseAtom = atom<boolean>(false)
 export const crBranchRunsAtom = atom<FlowPipelineRunSummary[]>([])
 export const crBranchRunsLoadingAtom = atom<boolean>(false)
@@ -359,13 +376,26 @@ export async function loadChangeRequests(targetPage?: number): Promise<void> {
     if (runId !== codeupRunId || seq !== prListReqSeq) return
     set(codeupListLoadingAtom, false)
     if (!res.ok) {
+      if (res.error.code === 'network_error') {
+        const cached = read(swrCacheAtom)
+        const org = read(orgIdInputAtom)
+        if (cached && cached.organizationId === org && cached.prs?.length) {
+          set(codeupPrsAtom, cached.prs)
+          set(offlineBannerAtom, `当前处于离线缓存模式（PR 快照：${formatDateTime(cached.updatedAt)}）`)
+          return
+        }
+      }
       set(codeupListErrorAtom, res.error)
       handleUnauthorized(res.error)
       return
     }
+    set(offlineBannerAtom, null)
     set(codeupPrsAtom, res.data.items)
     set(codeupPaginationAtom, res.data.pagination)
     set(codeupPageAtom, res.data.pagination.page)
+    if (page === 1 && !read(codeupSearchActiveAtom)) {
+      saveSwrCachePatch(read(orgIdInputAtom), { prs: res.data.items })
+    }
   } catch (err) {
     if (runId !== codeupRunId || seq !== prListReqSeq) return
     set(codeupListLoadingAtom, false)
@@ -711,6 +741,8 @@ export async function submitCrInlineComment(): Promise<void> {
   const target = read(crInlineTargetAtom)
   if (!detail || !target || !target.content.trim() || !detail.latestPatchSetBizId) return
   const lineNumber = Math.max(1, Number.parseInt(target.lineNumber, 10) || 1)
+  const parsedEnd = target.endLineNumber ? Number.parseInt(target.endLineNumber, 10) : NaN
+  const endLineNumber = Number.isFinite(parsedEnd) && parsedEnd > lineNumber ? parsedEnd : undefined
   set(crInlineSubmittingAtom, true)
   try {
     const res = await plugin.request('codeup.createInlineComment', {
@@ -721,7 +753,8 @@ export async function submitCrInlineComment(): Promise<void> {
       fromPatchSetBizId: detail.basePatchSetBizId ?? detail.latestPatchSetBizId,
       toPatchSetBizId: detail.latestPatchSetBizId,
       filePath: target.filePath,
-      lineNumber
+      lineNumber,
+      ...(endLineNumber ? { endLineNumber } : {})
     })
     set(crInlineSubmittingAtom, false)
     if (!res.ok) {
@@ -815,6 +848,58 @@ export async function loadBranchRunsForCr(branch: string): Promise<void> {
     // Ignore auxiliary branch CI errors.
   } finally {
     set(crBranchRunsLoadingAtom, false)
+  }
+}
+
+export async function loadCodeupCommits(): Promise<void> {
+  const repoId = getPrefs().codeupRepoId
+  if (!repoId) {
+    showFeedback('info', '请先选择具体的代码库再查看提交历史。')
+    return
+  }
+  set(codeupExtraPanelAtom, 'commits')
+  set(codeupCommitsLoadingAtom, true)
+  try {
+    const refName = read(codeupFocusedBranchAtom) || undefined
+    const res = await plugin.request('codeup.listCommits', {
+      repoId,
+      ...(refName ? { refName } : {}),
+      page: 1,
+      perPage: 15
+    })
+    if (!res.ok) {
+      handleUnauthorized(res.error)
+      showFeedback('error', res.error.message)
+      return
+    }
+    set(codeupCommitsAtom, res.data.items)
+  } catch (err) {
+    showFeedback('error', err instanceof Error ? err.message : '加载提交历史失败。')
+  } finally {
+    set(codeupCommitsLoadingAtom, false)
+  }
+}
+
+export async function loadCodeupProtectedBranches(): Promise<void> {
+  const repoId = getPrefs().codeupRepoId
+  if (!repoId) {
+    showFeedback('info', '请先选择具体的代码库再查看保护分支规则。')
+    return
+  }
+  set(codeupExtraPanelAtom, 'protected')
+  set(codeupProtectedLoadingAtom, true)
+  try {
+    const res = await plugin.request('codeup.listProtectedBranches', { repoId })
+    if (!res.ok) {
+      handleUnauthorized(res.error)
+      showFeedback('error', res.error.message)
+      return
+    }
+    set(codeupProtectedBranchesAtom, res.data.items)
+  } catch (err) {
+    showFeedback('error', err instanceof Error ? err.message : '加载保护分支规则失败。')
+  } finally {
+    set(codeupProtectedLoadingAtom, false)
   }
 }
 

@@ -5,6 +5,7 @@ import type {
   CodeupChangeRequest,
   CodeupChangeRequestDetail,
   FlowPipelineRunSummary,
+  TestHubCase,
   WorkItemDetail,
   WorkItemSummary,
   YunxiaoStatusOption
@@ -210,6 +211,38 @@ export function findInProgressStatus(
   return (
     statuses.find((s) => /进行中|开发中|处理中|修复中|in[\s_-]*progress|doing/i.test(s.name)) ?? null
   )
+}
+
+export function isTerminalWorkitemStatus(statusName: string): boolean {
+  const s = (statusName || '').trim().toLowerCase()
+  return /已完成|完成|已关闭|关闭|已解决|已发布|已修复|已取消|已作废|done|closed|resolved|fixed|cancel/.test(
+    s
+  )
+}
+
+export function findDoneStatus(
+  statuses: readonly YunxiaoStatusOption[]
+): YunxiaoStatusOption | null {
+  return (
+    statuses.find((s) => /^已完成$/.test(s.name.trim())) ??
+    statuses.find((s) => /完成|已解决|已修复|done|resolved|fixed/i.test(s.name)) ??
+    statuses.find((s) => /已关闭|关闭|closed/i.test(s.name)) ??
+    null
+  )
+}
+
+export function buildGenerateTestsPrompt(testCase: TestHubCase): string {
+  const lines: string[] = [
+    `# 为测试用例生成自动化测试：${testCase.serialNumber} ${testCase.subject}`,
+    '',
+    `- 用例编号：\`${testCase.serialNumber}\``,
+    `- 用例库 ID：\`${testCase.testRepoId}\``
+  ]
+  if (testCase.priority) lines.push(`- 优先级：${testCase.priority}`)
+  if (testCase.status) lines.push(`- 状态：${testCase.status}`)
+  lines.push('')
+  lines.push('请结合当前仓库的测试框架与代码结构，为该测试用例编写可运行的自动化测试（覆盖主流程、边界条件与异常分支），并执行测试确认通过。')
+  return lines.join('\n')
 }
 
 export function findCompletedStatus(

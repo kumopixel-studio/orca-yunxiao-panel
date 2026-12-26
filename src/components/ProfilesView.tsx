@@ -13,6 +13,7 @@ import {
   set,
   Spinner,
   Stack,
+  Switch,
   Text,
   Textarea
 } from 'orca'
@@ -28,6 +29,7 @@ import {
   profileWebDraftAtom,
   saveBaseUrlSettings,
   saveCurrentProjectBinding,
+  saveHookBridgeSetting,
   saveNewProfile,
   savePromptTemplates,
   switchActiveProfile,
@@ -38,6 +40,10 @@ import {
 import {
   activeProfileIdAtom,
   apiBaseUrlAtom,
+  copyTextWithFeedback,
+  enableHooksEnvInjectionAtom,
+  enableMcpTokenBridgeAtom,
+  enablePromptAutoEnrichAtom,
   profilesAtom,
   projectBindingsAtom,
   webBaseUrlAtom
@@ -60,6 +66,9 @@ export function ProfilesView() {
   const tplWi = read(tplWorkitemDraftAtom)
   const tplRev = read(tplReviewDraftAtom)
   const tplDbg = read(tplDebugDraftAtom)
+  const hooksEnv = read(enableHooksEnvInjectionAtom)
+  const mcpBridge = read(enableMcpTokenBridgeAtom)
+  const promptEnrich = read(enablePromptAutoEnrichAtom)
 
   const bindingList = Object.values(bindings)
 
@@ -192,6 +201,48 @@ export function ProfilesView() {
             </Text>
           </Box>
         ))}
+      </Stack>
+
+      <Separator />
+
+      <Stack gap="xs">
+        <Heading level={3}>AI Hooks 与内置 MCP Server</Heading>
+        <Text size="xs" muted>
+          插件已通过 Orca manifest 注册本地 stdio MCP（alibabacloud-devops-mcp-server）与 4 个生命周期 Hooks。
+        </Text>
+        <Switch
+          label="启动 Agent 时注入云效上下文变量（OrgID / Workitem / Serial）"
+          checked={hooksEnv}
+          onChange={(v) => void saveHookBridgeSetting('enableHooksEnvInjection', v)}
+        />
+        <Switch
+          label="向 Agent 注入加密 PAT（YUNXIAO_ACCESS_TOKEN，用于内置 MCP）"
+          checked={mcpBridge}
+          onChange={(v) => void saveHookBridgeSetting('enableMcpTokenBridge', v)}
+        />
+        <Switch
+          label="Prompt 提及关联工作项编号时自动附带摘要"
+          checked={promptEnrich}
+          onChange={(v) => void saveHookBridgeSetting('enablePromptAutoEnrich', v)}
+        />
+        <Box border radius="md" padding="xs" background="muted" gap="xs">
+          <Row justify="between" align="center" gap="xs" wrap>
+            <Code>https://openapi-rdc.aliyuncs.com/ai/mcp</Code>
+            <Button
+              size="xs"
+              variant="ghost"
+              icon="copy"
+              onPress={() =>
+                void copyTextWithFeedback(
+                  'https://openapi-rdc.aliyuncs.com/ai/mcp',
+                  '官方远程 MCP 地址'
+                )
+              }
+            >
+              复制远程 MCP URL
+            </Button>
+          </Row>
+        </Box>
       </Stack>
 
       <Separator />

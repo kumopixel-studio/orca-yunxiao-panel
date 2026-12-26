@@ -11,7 +11,7 @@ export type CodeupStateFilter = 'all' | 'opened' | 'merged' | 'closed'
 export type CodeupRoleFilter = 'all' | 'authored' | 'reviewing'
 export type CodeupMergeType = 'no-fast-forward' | 'squash' | 'rebase' | 'ff-only'
 export type FlowStatusFilter = 'all' | 'RUNNING' | 'SUCCESS' | 'FAIL'
-export type ToolView = 'diagnostics' | 'report' | 'automations' | 'profiles' | 'batch' | null
+export type ToolView = 'diagnostics' | 'report' | 'automations' | 'profiles' | 'batch' | 'devops' | null
 
 export type ColumnKey =
   | 'serialNumber'
@@ -420,12 +420,22 @@ export type FlowPipelineRunSummary = {
   webUrl?: string | null
 }
 
+export type FlowJobActionKind = 'pass' | 'refuse' | 'start' | 'skip'
+
+export type FlowRunArtifact = {
+  name: string
+  filePath: string | null
+  url: string | null
+  source: string | null
+}
+
 export type FlowPipelineJob = {
   id: string
   name: string
   status: string
   startTime: number | null
   endTime: number | null
+  actions?: string[]
 }
 
 export type FlowPipelineStage = {
@@ -438,6 +448,85 @@ export type FlowPipelineStage = {
 export type FlowPipelineRunDetail = FlowPipelineRunSummary & {
   pipelineName: string | null
   stages: FlowPipelineStage[]
+  artifacts?: FlowRunArtifact[]
+}
+
+export type CodeupCommit = {
+  id: string
+  shortId: string
+  title: string
+  message: string
+  authorName: string
+  committedDate: number | null
+  webUrl: string | null
+}
+
+export type CodeupProtectedBranch = {
+  id: string
+  branch: string
+  allowPushRoles: string[]
+  allowMergeRoles: string[]
+  requireReview: boolean
+  minReviewers: number | null
+}
+
+export type TestHubCase = {
+  id: string
+  serialNumber: string
+  subject: string
+  priority: string | null
+  status: string | null
+  testRepoId: string
+  updatedAt: number | null
+}
+
+export type AppStackEnv = {
+  name: string
+  alias: string | null
+  status: string | null
+}
+
+export type AppStackChangeOrder = {
+  id: string
+  name: string
+  envName: string | null
+  status: string
+  creator: string | null
+  gmtCreate: number | null
+}
+
+export type AppStackApp = {
+  name: string
+  description: string | null
+  creator: string | null
+  gmtCreate: number | null
+  envs?: AppStackEnv[]
+}
+
+export type PackageRepo = {
+  id: string
+  name: string
+  type: string
+  category: string | null
+  url: string | null
+}
+
+export type PackageArtifact = {
+  id: string
+  module: string
+  organization: string | null
+  latestVersion: string | null
+  versionCount: number | null
+  updatedAt: number | null
+}
+
+export type SwrCacheSnapshot = {
+  updatedAt: number
+  organizationId: string
+  projects?: YunxiaoProject[]
+  workitems?: WorkItemSummary[]
+  prs?: CodeupChangeRequest[]
+  pipelines?: FlowPipeline[]
 }
 
 export type FlowJobLog = {
@@ -508,6 +597,9 @@ export type ConnectionStatus = {
   defaultAgent?: string
   enableNotifications?: boolean
   autoRefreshOnTrigger?: boolean
+  enableHooksEnvInjection?: boolean
+  enableMcpTokenBridge?: boolean
+  enablePromptAutoEnrich?: boolean
   promptTemplates?: PromptTemplates
   activeProfileId?: string | null
   profiles?: YunxiaoProfile[]
@@ -580,6 +672,16 @@ declare module 'orca' {
       pipelineName: string
       runId: string
       status: string
+    }
+    'yunxiao.gitPushed': {
+      workspaceId: string
+      serial: string | null
+      branch: string | null
+    }
+    'yunxiao.workitemAutoLinked': {
+      workitemId: string
+      serial: string
+      workspaceId: string
     }
   }
 
@@ -827,8 +929,23 @@ declare module 'orca' {
         toPatchSetBizId: string
         filePath: string
         lineNumber: number
+        endLineNumber?: number
       }
       output: YunxiaoResult<{ id: string | null }>
+    }
+    'codeup.listCommits': {
+      input: {
+        repoId: string
+        refName?: string
+        search?: string
+        page?: number
+        perPage?: number
+      }
+      output: YunxiaoResult<{ items: CodeupCommit[] }>
+    }
+    'codeup.listProtectedBranches': {
+      input: { repoId: string }
+      output: YunxiaoResult<{ items: CodeupProtectedBranch[] }>
     }
     'codeup.resolveChangeRequestComment': {
       input: {
@@ -955,6 +1072,41 @@ declare module 'orca' {
         jobId: string
       }
       output: YunxiaoResult<{ ok: true }>
+    }
+    'flow.jobAction': {
+      input: {
+        pipelineId: string
+        runId: string
+        jobId: string
+        action: FlowJobActionKind
+        comment?: string
+      }
+      output: YunxiaoResult<{ ok: true }>
+    }
+    // DevOps extension modules (TestHub, AppStack, Packages).
+    'devops.listTestCases': {
+      input?: {
+        testRepoId?: string
+        search?: string
+        page?: number
+      }
+      output: YunxiaoResult<{ items: TestHubCase[] }>
+    }
+    'devops.listApps': {
+      input?: { search?: string }
+      output: YunxiaoResult<{ items: AppStackApp[] }>
+    }
+    'devops.listAppEnvsAndOrders': {
+      input: { appName: string }
+      output: YunxiaoResult<{ envs: AppStackEnv[]; orders: AppStackChangeOrder[] }>
+    }
+    'devops.listPackageRepos': {
+      input?: { repoTypes?: string }
+      output: YunxiaoResult<{ items: PackageRepo[] }>
+    }
+    'devops.listPackageArtifacts': {
+      input: { repoId: string; search?: string }
+      output: YunxiaoResult<{ items: PackageArtifact[] }>
     }
     // Orca host workspace/agent handlers.
     'orca.getWorkspaceState': {

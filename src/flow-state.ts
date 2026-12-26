@@ -4,14 +4,20 @@ import { atom, files, plugin, read, set, type Tone } from 'orca'
 import {
   autoRefreshOnTriggerAtom,
   EMPTY_PAGINATION,
+  formatDateTime,
   getPrefs,
   handleUnauthorized,
+  offlineBannerAtom,
   openWorkspaceComposerForTarget,
+  orgIdInputAtom,
   patchPrefs,
   promptTemplatesAtom,
-  showFeedback
+  saveSwrCachePatch,
+  showFeedback,
+  swrCacheAtom
 } from './panel-state'
 import type {
+  FlowJobActionKind,
   FlowJobLog,
   FlowPipeline,
   FlowPipelineJob,
@@ -197,11 +203,24 @@ export async function loadFlowPipelines(): Promise<void> {
     if (runId !== flowRunSeq || seq !== pipelinesReqSeq) return
     set(flowPipelinesLoadingAtom, false)
     if (!res.ok) {
+      if (res.error.code === 'network_error') {
+        const cached = read(swrCacheAtom)
+        const org = read(orgIdInputAtom)
+        if (cached && cached.organizationId === org && cached.pipelines?.length) {
+          set(flowPipelinesAtom, cached.pipelines)
+          set(offlineBannerAtom, `当前处于离线缓存模式（流水线快照：${formatDateTime(cached.updatedAt)}）`)
+          return
+        }
+      }
       set(flowPipelinesErrorAtom, res.error)
       handleUnauthorized(res.error)
       return
     }
+    set(offlineBannerAtom, null)
     set(flowPipelinesAtom, res.data.items)
+    if (!activeSearch) {
+      saveSwrCachePatch(read(orgIdInputAtom), { pipelines: res.data.items })
+    }
     set(flowFocusedBranchAtom, res.data.focusedBranch)
     if (!read(flowTriggerBranchAtom) && res.data.focusedBranch) {
       set(flowTriggerBranchAtom, res.data.focusedBranch)
@@ -586,6 +605,45 @@ export async function stopFlowJob(jobId: string): Promise<void> {
     if (runId !== flowRunSeq) return
     set(flowJobActionBusyAtom, null)
     showFeedback('error', err instanceof Error ? err.message : '终止任务失败。')
+  }
+}
+
+export async function executePipelineJobAction(
+  jobId: string,
+  action: FlowJobActionKind,
+  comment?: string
+): Promise<void> {
+  const key = read(activeRunKeyAtom)
+  if (!key) return
+  const runId = flowRunSeq
+  set(flowJobActionBusyAtom, jobId)
+  try {
+    const res = await plugin.request('flow.jobAction', {
+      pipelineId: key.pipelineId,
+      runId: key.runId,
+      jobId,
+      action,
+      ...(comment?.trim() ? { comment: comment.trim() } : {})
+    })
+    if (runId !== flowRunSeq) return
+    set(flowJobActionBusyAtom, null)
+    if (!res.ok) {
+      showFeedback('error', res.error.message)
+      handleUnauthorized(res.error)
+      return
+    }
+    const labels: Record<FlowJobActionKind, string> = {
+      pass: '已通过人工卡点审批',
+      refuse: '已拒绝人工卡点审批',
+      start: '已手动启动任务',
+      skip: '已跳过任务'
+    }
+    showFeedback('success', labels[action])
+    void openPipelineRunDetail(key.pipelineId, key.runId, key.pipelineName)
+  } catch (err) {
+    if (runId !== flowRunSeq) return
+    set(flowJobActionBusyAtom, null)
+    showFeedback('error', err instanceof Error ? err.message : '执行任务操作失败。')
   }
 }
 

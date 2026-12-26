@@ -6,8 +6,10 @@ import type {
   CodeupChangeRequestComment,
   CodeupChangeRequestDetail,
   CodeupCheckRun,
+  CodeupCommit,
   CodeupDiffFile,
   CodeupMergeType,
+  CodeupProtectedBranch,
   CodeupRepo,
   CodeupReviewer,
   CodeupRoleFilter,
@@ -695,11 +697,20 @@ export function createCodeupClient(options: YunxiaoClientOptions = {}) {
         toPatchSetBizId: string
         filePath: string
         lineNumber: number
+        endLineNumber?: number
         signal?: AbortSignal
       }
     ): Promise<{ id: string | null }> {
       try {
         const normalizedPath = params.filePath.startsWith('/') ? params.filePath : `/${params.filePath}`
+        const startLine = Math.max(1, Math.round(params.lineNumber))
+        const hasRange =
+          typeof params.endLineNumber === 'number' &&
+          Number.isFinite(params.endLineNumber) &&
+          Math.round(params.endLineNumber) > startLine
+        const content = hasRange
+          ? `[L${startLine}-L${Math.round(params.endLineNumber!)}]\n${params.content}`
+          : params.content
         const { body } = await requestJson(
           `/oapi/v1/codeup/organizations/${enc(orgId)}/repositories/${enc(params.repoId)}/changeRequests/${enc(params.localId)}/comments`,
           {
@@ -707,9 +718,9 @@ export function createCodeupClient(options: YunxiaoClientOptions = {}) {
             token,
             body: {
               comment_type: 'INLINE_COMMENT',
-              content: params.content,
+              content,
               file_path: normalizedPath,
-              line_number: Math.max(1, Math.round(params.lineNumber)),
+              line_number: startLine,
               patchset_biz_id: params.patchSetBizId,
               from_patchset_biz_id: params.fromPatchSetBizId,
               to_patchset_biz_id: params.toPatchSetBizId,
@@ -866,6 +877,90 @@ export function createCodeupClient(options: YunxiaoClientOptions = {}) {
         }
       } catch (err) {
         mapCodeupForbidden(err, '合并合并请求（需要合并请求读写及目标分支合并权限）')
+      }
+    },
+
+    async listCommits(
+      orgId: string,
+      token: string,
+      repoId: string,
+      params: { refName?: string; search?: string; page?: number; perPage?: number; signal?: AbortSignal } = {}
+    ): Promise<CodeupCommit[]> {
+      const qs = buildQueryString({
+        refName: params.refName?.trim() || undefined,
+        search: params.search?.trim() || undefined,
+        page: Math.max(1, Math.round(params.page || 1)),
+        perPage: Math.min(50, Math.max(1, Math.round(params.perPage || 20)))
+      })
+      try {
+        const { body } = await requestJson(
+          `/oapi/v1/codeup/organizations/${enc(orgId)}/repositories/${enc(repoId)}/commits${qs}`,
+          { method: 'GET', token, signal: params.signal }
+        )
+        const rawList = extractArray(body)
+        const commits: CodeupCommit[] = []
+        for (const entry of rawList) {
+          const o = asRecord(entry)
+          if (!o) continue
+          const id = asString(o.id) ?? asString(o.sha)
+          if (!id) continue
+          const message = asString(o.message) ?? asString(o.title) ?? ''
+          commits.push({
+            id,
+            shortId: asString(o.shortId) ?? id.slice(0, 8),
+            title: asString(o.title) ?? message.split('\n')[0] ?? id.slice(0, 8),
+            message,
+            authorName: asString(o.authorName) ?? asString(o.committerName) ?? '未知',
+            committedDate: parseTimestamp(o.committedDate ?? o.authoredDate ?? o.createdAt),
+            webUrl: asString(o.webUrl)
+          })
+        }
+        return commits
+      } catch (err) {
+        mapCodeupForbidden(err, '查看提交历史（需要代码库只读权限）')
+      }
+    },
+
+    async listProtectedBranches(
+      orgId: string,
+      token: string,
+      repoId: string,
+      signal?: AbortSignal
+    ): Promise<CodeupProtectedBranch[]> {
+      try {
+        const { body } = await requestJson(
+          `/oapi/v1/codeup/organizations/${enc(orgId)}/repositories/${enc(repoId)}/protectedBranches`,
+          { method: 'GET', token, signal }
+        )
+        const rawList = extractArray(body)
+        const rules: CodeupProtectedBranch[] = []
+        for (const entry of rawList) {
+          const o = asRecord(entry)
+          if (!o) continue
+          const id = asString(o.id) ?? asString(o.branch) ?? ''
+          const branch = asString(o.branch) ?? id
+          if (!branch) continue
+          const roleNames = (val: unknown): string[] =>
+            Array.isArray(val)
+              ? val.map((r) => String(r)).filter(Boolean)
+              : []
+          const mrSettings = asRecord(o.mergeRequestSetting)
+          const minReviewers =
+            mrSettings && typeof mrSettings.minimumApproval === 'number'
+              ? mrSettings.minimumApproval
+              : null
+          rules.push({
+            id: id || branch,
+            branch,
+            allowPushRoles: roleNames(o.allowPushRoles),
+            allowMergeRoles: roleNames(o.allowMergeRoles),
+            requireReview: Boolean(mrSettings && mrSettings.isRequired === true),
+            minReviewers
+          })
+        }
+        return rules
+      } catch (err) {
+        mapCodeupForbidden(err, '查看保护分支规则（需要代码库只读权限）')
       }
     }
   }

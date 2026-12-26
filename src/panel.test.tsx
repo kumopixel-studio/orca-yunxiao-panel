@@ -1539,8 +1539,8 @@ describe('panel', () => {
         'flow.listPipelineRuns': {
           ok: true,
           data: {
-            items: [{ runId: '108', pipelineId: 'pipe-1', pipelineName: '核心 CI', status: 'FAIL', triggerMode: 1, creator: '张伟', startTime: 1700000000000, endTime: 1700000060000 }],
-            pagination: { page: 1, perPage: 8, total: 1, totalPages: 1, nextPage: null, hasNextPage: false, hitWindowLimit: false }
+            items: [{ runId: '108', pipelineId: 'pipe-1', pipelineName: '核心 CI', status: 'FAIL', triggerMode: 1, creator: '张伟', startTime: Date.now() - 3600 * 1000, endTime: Date.now() - 3540 * 1000 }],
+            pagination: { page: 1, perPage: 20, total: 1, totalPages: 1, nextPage: null, hasNextPage: false, hitWindowLimit: false }
           }
         },
         'yunxiao.runDiagnostics': {

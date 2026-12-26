@@ -770,4 +770,185 @@ describe('worker', () => {
     assert.deepEqual(worker.refusals, [])
     await worker.deactivate()
   })
+
+  test('hooks inject safe context env, gate PAT bridge, enrich prompts, and detect git push', async () => {
+    const host = mockHost({
+      settings: {
+        organizationId: 'org-h1',
+        apiBaseUrl: 'https://custom.yunxiao.local',
+        enableHooksEnvInjection: true,
+        enableMcpTokenBridge: false,
+        enablePromptAutoEnrich: true
+      },
+      secrets: { [SECRET_TOKEN_KEY]: TOKEN },
+      storage: {
+        [STORAGE_WORKSPACE_LINKS_KEY]: {
+          'wi-h1': [
+            {
+              workspaceId: 'ws-h1',
+              name: 'feat/CORE-42',
+              branch: 'feat/CORE-42',
+              projectName: 'demo',
+              linkedAt: Date.now(),
+              workitemSerial: 'CORE-42',
+              workitemSubject: '实现 Hooks 集成'
+            }
+          ]
+        }
+      },
+      results: {
+        'statusBar.update': { ok: true },
+        'notifications.show': { delivered: true }
+      }
+    })
+
+    const worker = await mountWorker({ default: createActivate() }, { host })
+
+    // Default: injects non-secret env, MUST NOT inject PAT.
+    const launchDefault = await worker.hooks.fire('agent.launch.before', {
+      agent: 'claude',
+      workspaceId: 'ws-h1',
+      workspaceKind: 'worktree',
+      command: 'claude',
+      env: {}
+    })
+    assert.equal(launchDefault.kind, 'continue')
+    if (launchDefault.kind === 'continue') {
+      assert.equal(launchDefault.event.env.YUNXIAO_ORG_ID, 'org-h1')
+      assert.equal(launchDefault.event.env.YUNXIAO_WORKITEM_ID, 'wi-h1')
+      assert.equal(launchDefault.event.env.YUNXIAO_SERIAL, 'CORE-42')
+      assert.equal(launchDefault.event.env.YUNXIAO_ACCESS_TOKEN, undefined)
+    }
+
+    // Opt-in PAT bridge enabled: injects YUNXIAO_ACCESS_TOKEN without logging it.
+    host.respond('settings.get', {
+      settings: {
+        organizationId: 'org-h1',
+        enableHooksEnvInjection: true,
+        enableMcpTokenBridge: true,
+        enablePromptAutoEnrich: true
+      }
+    })
+    const launchBridged = await worker.hooks.fire('agent.launch.before', {
+      agent: 'claude',
+      workspaceId: 'ws-h1',
+      workspaceKind: 'worktree',
+      command: 'claude',
+      env: {}
+    })
+    assert.equal(launchBridged.kind, 'continue')
+    if (launchBridged.kind === 'continue') {
+      assert.equal(launchBridged.event.env.YUNXIAO_ACCESS_TOKEN, TOKEN)
+    }
+    assert.ok(!worker.logs.join('\n').includes(TOKEN))
+
+    // Prompt enrichment attaches summary when enabled.
+    const promptRes = await worker.hooks.fire('agent.prompt.before', {
+      agent: 'claude',
+      terminalId: 't-1',
+      prompt: '请修复 CORE-42 的边界问题',
+      inputKind: 'launch'
+    })
+    assert.equal(promptRes.kind, 'continue')
+    if (promptRes.kind === 'continue') {
+      assert.ok(promptRes.event.prompt.includes('[云效上下文]'))
+      assert.ok(promptRes.event.prompt.includes('实现 Hooks 集成'))
+    }
+
+    // agent.tool.after detects git push and posts event.
+    await worker.hooks.fire('agent.tool.after', {
+      agent: 'claude',
+      workspaceId: 'ws-h1',
+      tool: 'Bash',
+      input: { command: 'git push -u origin feat/CORE-42' },
+      output: 'To https://codeup.aliyun.com/org/repo.git'
+    })
+    assert.ok(worker.posts.some((p) => p.event === 'yunxiao.gitPushed'))
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
+  })
+
+  test('supports flow.jobAction, codeup commits/protectedBranches, and devops extension modules with graceful 403', async () => {
+    const calledPaths: string[] = []
+    const host = mockHost({
+      settings: { organizationId: 'org-1', pageSize: 20 },
+      secrets: { [SECRET_TOKEN_KEY]: TOKEN }
+    })
+    const worker = await mountWorker(
+      {
+        default: createActivate({
+          fetchFn: async (url) => {
+            const u = String(url)
+            calledPaths.push(u)
+            if (u.includes('/jobs/j-1/pass')) return jsonResponse({ ok: true })
+            if (u.includes('/commits')) {
+              return jsonResponse([
+                { id: 'abcdef123456', title: 'feat: add commits view', authorName: '张伟' }
+              ])
+            }
+            if (u.includes('/protectedBranches')) {
+              return jsonResponse([
+                {
+                  id: 'pb-1',
+                  branch: 'main',
+                  allowPushRoles: ['40'],
+                  allowMergeRoles: ['40'],
+                  mergeRequestSetting: { isRequired: true, minimumApproval: 2 }
+                }
+              ])
+            }
+            if (u.includes('/testhub/') && u.includes('/testcases:search')) {
+              return jsonResponse([{ identifier: 'TC-1', subject: '登录流程验证', priority: 'P0' }])
+            }
+            if (u.includes('/appstack/') && u.includes('/apps:search')) {
+              return jsonResponse([{ name: 'order-service', description: '订单核心' }])
+            }
+            if (u.includes('/packages/')) {
+              return jsonResponse({ message: 'no permission' }, { status: 403 })
+            }
+            return jsonResponse([])
+          }
+        })
+      },
+      { host }
+    )
+
+    const passRes = await worker.request('flow.jobAction', {
+      pipelineId: 'pipe-1',
+      runId: '10',
+      jobId: 'j-1',
+      action: 'pass'
+    })
+    assert.equal(passRes.ok, true)
+
+    const commitsRes = await worker.request('codeup.listCommits', { repoId: 'repo-1' })
+    assert.equal(commitsRes.ok, true)
+    if (commitsRes.ok) assert.equal(commitsRes.data.items[0].shortId, 'abcdef12')
+
+    const pbRes = await worker.request('codeup.listProtectedBranches', { repoId: 'repo-1' })
+    assert.equal(pbRes.ok, true)
+    if (pbRes.ok) {
+      assert.equal(pbRes.data.items[0].branch, 'main')
+      assert.equal(pbRes.data.items[0].minReviewers, 2)
+    }
+
+    const tcRes = await worker.request('devops.listTestCases', { testRepoId: 'tr-1' })
+    assert.equal(tcRes.ok, true)
+    if (tcRes.ok) assert.equal(tcRes.data.items[0].serialNumber, 'TC-1')
+
+    const appsRes = await worker.request('devops.listApps', {})
+    assert.equal(appsRes.ok, true)
+    if (appsRes.ok) assert.equal(appsRes.data.items[0].name, 'order-service')
+
+    const pkgRes = await worker.request('devops.listPackageRepos', {})
+    assert.equal(pkgRes.ok, false)
+    if (!pkgRes.ok) {
+      assert.equal(pkgRes.error.code, 'forbidden')
+      assert.ok(pkgRes.error.message.includes('制品仓库'))
+    }
+
+    assert.ok(calledPaths.some((p) => p.includes('/jobs/j-1/pass')))
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
+  })
 })

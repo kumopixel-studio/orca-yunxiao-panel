@@ -21,7 +21,42 @@ jobs:
             const m = JSON.parse(fs.readFileSync('orca-plugin.json', 'utf8'));
             if (m.manifestVersion !== 2) throw new Error('manifestVersion must be 2');
             if (!m.version || !/^\d+\.\d+\.\d+/.test(m.version)) throw new Error('invalid version');
-            console.log('Manifest OK:', m.id, m.version);
+            if (!m.engines || !m.engines.orca) throw new Error('engines.orca required');
+            console.log('Manifest OK:', m.id, m.version, m.engines.orca);
           "
-      - name: Syntax check TS/TSX files via Node strip-types check
-        run: node -e "console.log('Node version:', process.version)"
+      - name: Validate custom editor JSON template
+        run: |
+          node -e "
+            const fs = require('fs');
+            const tpl = JSON.parse(fs.readFileSync('templates/empty.yunxiao-board.json', 'utf8'));
+            if (tpl.schemaVersion !== 1 || !Array.isArray(tpl.columns)) throw new Error('invalid board template');
+            console.log('Board template OK:', tpl.columns.length, 'columns');
+          "
+      - name: Check JS syntax of custom editor script
+        run: node --check editor/board.js
+
+  release:
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package plugin archive
+        run: |
+          VERSION="${GITHUB_REF_NAME}"
+          ARCHIVE="orca-yunxiao-panel-${VERSION}.tar.gz"
+          tar -czf "${ARCHIVE}" \
+            orca-plugin.json \
+            README.md \
+            CHANGELOG.md \
+            src \
+            editor \
+            templates
+          echo "ARCHIVE=${ARCHIVE}" >> "$GITHUB_ENV"
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.ARCHIVE }}
+          generate_release_notes: true

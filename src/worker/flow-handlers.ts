@@ -497,4 +497,44 @@ export function registerFlowHandlers(ctx: WorkerContext): void {
       return { ok: false, error }
     }
   })
+
+  orca.panels.handle('flow.jobAction', async (input, { signal }) => {
+    const creds = await ctx.readCredentials()
+    if (!creds.organizationId || !creds.token) return notConfiguredResult()
+    const pipelineId = typeof input?.pipelineId === 'string' ? input.pipelineId.trim() : ''
+    const runId = typeof input?.runId === 'string' ? input.runId.trim() : ''
+    const jobId = typeof input?.jobId === 'string' ? input.jobId.trim() : ''
+    const action = input?.action
+    if (
+      !pipelineId ||
+      !runId ||
+      !jobId ||
+      (action !== 'pass' && action !== 'refuse' && action !== 'start' && action !== 'skip')
+    ) {
+      return {
+        ok: false,
+        error: { code: 'invalid_input', message: '缺少有效的任务操作参数。', retryable: false }
+      }
+    }
+    try {
+      const { flowClient } = ctx.getClients(creds.apiBaseUrl)
+      const res = await flowClient.executeJobAction(
+        creds.organizationId,
+        creds.token,
+        pipelineId,
+        runId,
+        jobId,
+        action,
+        input.comment,
+        signal
+      )
+      ctx.allRunsCache.clear()
+      orca.log(`已执行流水线任务操作 ${action}：${jobId}`)
+      return { ok: true, data: res }
+    } catch (err) {
+      const error = toYunxiaoError(err, creds.token)
+      orca.log(`执行流水线任务操作 ${action} 失败（${error.code}）：${error.message}`)
+      return { ok: false, error }
+    }
+  })
 }

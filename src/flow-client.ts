@@ -1,12 +1,14 @@
 // Pure Yunxiao Flow (Pipeline CI/CD) OpenAPI client. No imports from 'orca' or 'node:*'.
 
 import type {
+  FlowJobActionKind,
   FlowJobLog,
   FlowPipeline,
   FlowPipelineJob,
   FlowPipelineRunDetail,
   FlowPipelineRunSummary,
   FlowPipelineStage,
+  FlowRunArtifact,
   FlowStatusFilter,
   PaginationMeta
 } from './protocol'
@@ -100,13 +102,84 @@ function normalizeJob(raw: unknown, fallbackIdx: number): FlowPipelineJob | null
   if (!obj) return null
   const id = asString(obj.id) ?? asString(obj.jobId) ?? `job-${fallbackIdx}`
   const name = asString(obj.name) ?? `任务 ${fallbackIdx}`
+  const rawActions = Array.isArray(obj.actions) ? obj.actions : []
+  const actions = rawActions
+    .map((a) => {
+      if (typeof a === 'string') return a
+      const aObj = asRecord(a)
+      return aObj ? (asString(aObj.type) ?? asString(aObj.name)) : null
+    })
+    .filter((a): a is string => Boolean(a))
   return {
     id,
     name,
     status: asString(obj.status) ?? 'UNKNOWN',
     startTime: parseTimestamp(obj.startTime),
-    endTime: parseTimestamp(obj.endTime)
+    endTime: parseTimestamp(obj.endTime),
+    ...(actions.length > 0 ? { actions } : {})
   }
+}
+
+function extractRunArtifacts(obj: Record<string, unknown> | null): FlowRunArtifact[] {
+  if (!obj) return []
+  const result: FlowRunArtifact[] = []
+  const seen = new Set<string>()
+  const pushArtifact = (raw: unknown, source: string | null) => {
+    const a = asRecord(raw)
+    if (!a) return
+    const name =
+      asString(a.name) ?? asString(a.artifactName) ?? asString(a.fileName) ?? asString(a.key)
+    const filePath = asString(a.filePath) ?? asString(a.path) ?? null
+    const url = asString(a.downloadUrl) ?? asString(a.fileUrl) ?? asString(a.url) ?? null
+    if (!name && !filePath && !url) return
+    const key = `${name ?? ''}|${filePath ?? ''}|${url ?? ''}`
+    if (seen.has(key)) return
+    seen.add(key)
+    result.push({ name: name ?? filePath ?? '构建产物', filePath, url, source })
+  }
+
+  for (const field of ['artifacts', 'ARTIFACTS', 'ARTIFACTSV2']) {
+    const val = obj[field]
+    if (Array.isArray(val)) {
+      for (const entry of val) pushArtifact(entry, field)
+    } else if (typeof val === 'string' && val.trim().startsWith('[')) {
+      try {
+        const parsed = JSON.parse(val)
+        if (Array.isArray(parsed)) {
+          for (const entry of parsed) pushArtifact(entry, field)
+        }
+      } catch {
+        // Ignore unparseable artifact JSON string.
+      }
+    }
+  }
+
+  const stages = Array.isArray(obj.stages) ? obj.stages : []
+  for (const st of stages) {
+    const stObj = asRecord(st)
+    const info = (stObj ? asRecord(stObj.stageInfo) : null) ?? stObj
+    const jobs = info && Array.isArray(info.jobs) ? info.jobs : []
+    for (const j of jobs) {
+      const jObj = asRecord(j)
+      if (!jObj) continue
+      const jName = asString(jObj.name)
+      if (Array.isArray(jObj.artifacts)) {
+        for (const a of jObj.artifacts) pushArtifact(a, jName)
+      }
+      if (typeof jObj.params === 'string' && jObj.params.includes('artifact')) {
+        try {
+          const p = JSON.parse(jObj.params)
+          const pObj = asRecord(p)
+          if (pObj && Array.isArray(pObj.artifacts)) {
+            for (const a of pObj.artifacts) pushArtifact(a, jName)
+          }
+        } catch {
+          // Ignore invalid params JSON.
+        }
+      }
+    }
+  }
+  return result.slice(0, 30)
 }
 
 function normalizeStages(raw: unknown): FlowPipelineStage[] {
@@ -314,10 +387,12 @@ export function createFlowClient(options: YunxiaoClientOptions = {}) {
             retryable: false
           })
         }
+        const artifacts = extractRunArtifacts(obj)
         return {
           ...summary,
           pipelineName: asString(obj?.pipelineName) ?? asString(obj?.name),
-          stages: normalizeStages(obj?.stages)
+          stages: normalizeStages(obj?.stages),
+          ...(artifacts.length > 0 ? { artifacts } : {})
         }
       } catch (err) {
         mapFlowForbidden(err, '查看流水线运行详情')
@@ -443,6 +518,38 @@ export function createFlowClient(options: YunxiaoClientOptions = {}) {
         return { ok: true }
       } catch (err) {
         mapFlowForbidden(err, '终止流水线任务（需要流水线读写/运行权限）')
+      }
+    },
+
+    async executeJobAction(
+      orgId: string,
+      token: string,
+      pipelineId: string,
+      runId: string,
+      jobId: string,
+      action: FlowJobActionKind,
+      comment?: string,
+      signal?: AbortSignal
+    ): Promise<{ ok: true }> {
+      const base = `/oapi/v1/flow/organizations/${enc(orgId)}/pipelines/${enc(pipelineId)}/pipelineRuns/${enc(runId)}/jobs/${enc(jobId)}`
+      const method = action === 'skip' ? 'PUT' : 'POST'
+      const body =
+        (action === 'pass' || action === 'refuse') && comment?.trim()
+          ? { comment: comment.trim() }
+          : undefined
+      try {
+        await requestJson(`${base}/${action}`, { method, token, body, signal })
+        return { ok: true }
+      } catch (err) {
+        const label =
+          action === 'pass'
+            ? '通过人工卡点审批'
+            : action === 'refuse'
+              ? '拒绝人工卡点审批'
+              : action === 'start'
+                ? '手动启动任务'
+                : '跳过任务'
+        mapFlowForbidden(err, `${label}（需要流水线读写/审批权限）`)
       }
     }
   }

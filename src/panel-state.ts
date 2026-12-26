@@ -36,7 +36,10 @@ import {
   defaultAgentAtom,
   dismissFeedback,
   EMPTY_PAGINATION,
+  enableHooksEnvInjectionAtom,
+  enableMcpTokenBridgeAtom,
   enableNotificationsAtom,
+  enablePromptAutoEnrichAtom,
   focusedWorkspaceIdAtom,
   formatDateTime,
   getPrefs,
@@ -45,6 +48,7 @@ import {
   needsReauthAtom,
   normalizePrefs,
   normalizePrLinks,
+  offlineBannerAtom,
   orcaAgentsByWorkspaceAtom,
   orcaProjectsAtom,
   orcaStateErrorAtom,
@@ -60,8 +64,10 @@ import {
   promptTemplatesAtom,
   recordWorkitemPrLink,
   resetCoreTimers,
+  saveSwrCachePatch,
   secretsProtectionAtom,
   showFeedback,
+  swrCacheAtom,
   tokenInputAtom,
   updateLinkedPrStatus,
   webBaseUrlAtom,
@@ -92,7 +98,10 @@ export {
   defaultAgentAtom,
   dismissFeedback,
   EMPTY_PAGINATION,
+  enableHooksEnvInjectionAtom,
+  enableMcpTokenBridgeAtom,
   enableNotificationsAtom,
+  enablePromptAutoEnrichAtom,
   focusedWorkspaceIdAtom,
   formatDateTime,
   getPrefs,
@@ -101,6 +110,7 @@ export {
   needsReauthAtom,
   normalizePrefs,
   normalizePrLinks,
+  offlineBannerAtom,
   orcaAgentsByWorkspaceAtom,
   orcaProjectsAtom,
   orcaStateErrorAtom,
@@ -115,8 +125,10 @@ export {
   projectBindingsAtom,
   promptTemplatesAtom,
   recordWorkitemPrLink,
+  saveSwrCachePatch,
   secretsProtectionAtom,
   showFeedback,
+  swrCacheAtom,
   tokenInputAtom,
   updateLinkedPrStatus,
   webBaseUrlAtom,
@@ -447,16 +459,31 @@ export async function loadWorkitems(targetPage?: number): Promise<void> {
     if (runId !== panelRunId || seq !== listReqSeq) return
 
     if (!res.ok) {
+      if (res.error.code === 'network_error') {
+        const cached = read(swrCacheAtom)
+        const org = read(orgIdInputAtom)
+        if (cached && cached.organizationId === org && cached.workitems?.length) {
+          set(workitemsAtom, cached.workitems)
+          set(offlineBannerAtom, `当前处于离线缓存模式（工作项快照：${formatDateTime(cached.updatedAt)}）`)
+          set(listErrorAtom, null)
+          set(listLoadingAtom, false)
+          return
+        }
+      }
       set(listErrorAtom, res.error)
       set(listLoadingAtom, false)
       handleUnauthorized(res.error)
       return
     }
 
+    set(offlineBannerAtom, null)
     set(workitemsAtom, res.data.items)
     set(paginationAtom, res.data.pagination)
     set(pageAtom, res.data.pagination.page)
     set(listLoadingAtom, false)
+    if (page === 1 && !cur.search && cur.statusIds.length === 0) {
+      saveSwrCachePatch(read(orgIdInputAtom), { workitems: res.data.items })
+    }
 
     // Merge newly observed statuses so filter dropdown stays useful even without workflow API.
     const prevObserved = read(observedStatusesAtom)
@@ -500,13 +527,25 @@ export async function loadProjects(preferredProjectId?: string | null): Promise<
     set(projectsLoadingAtom, false)
 
     if (!res.ok) {
+      if (res.error.code === 'network_error') {
+        const cached = read(swrCacheAtom)
+        const org = read(orgIdInputAtom)
+        if (cached && cached.organizationId === org && cached.projects?.length) {
+          set(projectsAtom, cached.projects)
+          if (cached.workitems?.length) set(workitemsAtom, cached.workitems)
+          set(offlineBannerAtom, `当前处于离线缓存模式（数据更新于 ${formatDateTime(cached.updatedAt)}）`)
+          return
+        }
+      }
       set(projectsErrorAtom, res.error)
       handleUnauthorized(res.error)
       return
     }
 
+    set(offlineBannerAtom, null)
     set(currentUserAtom, res.data.user)
     set(projectsAtom, res.data.projects)
+    saveSwrCachePatch(read(orgIdInputAtom), { projects: res.data.projects })
 
     const cur = getPrefs()
     const targetId = preferredProjectId ?? cur.projectId
@@ -564,6 +603,15 @@ export async function bootstrap(ctx?: PanelContext): Promise<void> {
     }
     if (status.autoRefreshOnTrigger !== undefined) {
       set(autoRefreshOnTriggerAtom, status.autoRefreshOnTrigger)
+    }
+    if (status.enableHooksEnvInjection !== undefined) {
+      set(enableHooksEnvInjectionAtom, status.enableHooksEnvInjection)
+    }
+    if (status.enableMcpTokenBridge !== undefined) {
+      set(enableMcpTokenBridgeAtom, status.enableMcpTokenBridge)
+    }
+    if (status.enablePromptAutoEnrich !== undefined) {
+      set(enablePromptAutoEnrichAtom, status.enablePromptAutoEnrich)
     }
     if (status.promptTemplates) set(promptTemplatesAtom, status.promptTemplates)
     if (status.profiles) set(profilesAtom, status.profiles)

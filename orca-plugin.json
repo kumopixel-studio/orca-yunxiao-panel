@@ -4,11 +4,17 @@
   "execution": "trusted-worker",
   "id": "yunxiao-panel",
   "name": "云效",
-  "version": "0.6.0",
-  "description": "在右侧栏打造 AI 研发交付副驾驶：聚焦收件箱、Projex 工作项、Codeup PR/MR、Flow 流水线，结合 Agent 实时状态、状态栏通知、双向 AI 回写与多工作区批量派发。",
+  "version": "1.0.0",
+  "description": "在右侧栏打造 AI 研发交付副驾驶：聚焦收件箱、Projex 工作项、Codeup PR/MR、Flow 流水线审批与产物、TestHub/AppStack/Packages、内置 MCP 与 Hooks、宽屏研发看板与多工作区批量派发。",
   "license": "MIT",
+  "author": {
+    "name": "kumopixel-studio",
+    "url": "https://github.com/kumopixel-studio"
+  },
+  "repository": "https://github.com/kumopixel-studio/orca-yunxiao-panel",
+  "homepage": "https://github.com/kumopixel-studio/orca-yunxiao-panel#readme",
   "engines": {
-    "orca": ">=1.4.259"
+    "orca": ">=1.4.276"
   },
   "pluginApi": 1,
   "main": "src/worker.ts",
@@ -17,7 +23,11 @@
       {
         "id": "yunxiao",
         "title": "云效",
-        "icon": "layers",
+        "icon": {
+          "path": "M6.5 19h11a4.5 4.5 0 0 0 .9-8.9A5.5 5.5 0 0 0 7.8 8.3 4 4 0 0 0 6.5 19ZM10 13l2 2 4-4",
+          "viewBox": "0 0 24 24",
+          "mode": "stroke"
+        },
         "entry": "src/panel.tsx",
         "ui": "components"
       }
@@ -57,6 +67,55 @@
         "id": "yunxiao.generateReport",
         "title": "云效：生成研发日报/周报",
         "when": "global"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "yunxiao.showStatusSummary",
+        "key": "Mod+Shift+Y",
+        "when": "global"
+      },
+      {
+        "command": "yunxiao.createPrFromCurrentBranch",
+        "key": "Mod+Alt+P",
+        "when": "workspace"
+      },
+      {
+        "command": "yunxiao.triggerMatchedPipeline",
+        "key": "Mod+Alt+F",
+        "when": "workspace"
+      }
+    ],
+    "mcpServers": [
+      {
+        "name": "yunxiao",
+        "command": "npx",
+        "args": ["-y", "alibabacloud-devops-mcp-server"]
+      }
+    ],
+    "hooks": [
+      { "event": "workspace.create.after", "onError": "pass" },
+      { "event": "agent.launch.before", "onError": "pass" },
+      { "event": "agent.prompt.before", "onError": "pass" },
+      { "event": "agent.tool.after", "onError": "pass" }
+    ],
+    "customEditors": [
+      {
+        "id": "yunxiao-board",
+        "title": "云效研发看板",
+        "extensions": [".yunxiao-board.json"],
+        "entry": "editor/board.html",
+        "priority": "default",
+        "contentKind": "text",
+        "frame": "any"
+      }
+    ],
+    "newFiles": [
+      {
+        "id": "yunxiao-board",
+        "title": "新建云效研发看板",
+        "extension": ".yunxiao-board.json",
+        "template": "templates/empty.yunxiao-board.json"
       }
     ],
     "events": [
@@ -120,6 +179,27 @@
         "description": "手动触发 Flow 流水线进入详情页后自动开启每 10 秒刷新。",
         "type": "boolean",
         "default": true
+      },
+      {
+        "key": "enableHooksEnvInjection",
+        "title": "启动 Agent 时注入云效上下文变量",
+        "description": "自动向 Agent 进程注入 YUNXIAO_ORG_ID、YUNXIAO_WORKITEM_ID、YUNXIAO_SERIAL 等非敏感变量。",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "enableMcpTokenBridge",
+        "title": "向 Agent 注入 MCP 访问令牌",
+        "description": "显式开启后，启动 Agent 时将已加密保存的云效 PAT 注入 YUNXIAO_ACCESS_TOKEN，使内置云效 MCP Server 开箱即用。",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "enablePromptAutoEnrich",
+        "title": "Prompt 自动附加工作项摘要",
+        "description": "显式开启后，当自动派发的 Agent Prompt 提及已关联工作项编号时自动附带精简上下文。",
+        "type": "boolean",
+        "default": false
       },
       {
         "key": "promptTemplateWorkitem",

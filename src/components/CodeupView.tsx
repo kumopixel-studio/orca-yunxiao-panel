@@ -21,10 +21,15 @@ import {
 import {
   applyCodeupSearch,
   clearCodeupSearch,
+  codeupCommitsAtom,
+  codeupCommitsLoadingAtom,
+  codeupExtraPanelAtom,
   codeupListErrorAtom,
   codeupListLoadingAtom,
   codeupMatchedRepoIdAtom,
   codeupPaginationAtom,
+  codeupProtectedBranchesAtom,
+  codeupProtectedLoadingAtom,
   codeupPrsAtom,
   codeupRepoFilterAtom,
   codeupReposAtom,
@@ -37,6 +42,8 @@ import {
   isCrOpen,
   launchWorkspaceForCr,
   loadChangeRequests,
+  loadCodeupCommits,
+  loadCodeupProtectedBranches,
   loadCodeupRepos,
   openChangeRequestDetail,
   openCreateChangeRequest,
@@ -92,6 +99,11 @@ export function CodeupView() {
   const error = read(codeupListErrorAtom)
   const searchDraft = read(codeupSearchDraftAtom)
   const searchActive = read(codeupSearchActiveAtom)
+  const extraPanel = read(codeupExtraPanelAtom)
+  const commits = read(codeupCommitsAtom)
+  const commitsLoading = read(codeupCommitsLoadingAtom)
+  const protectedRules = read(codeupProtectedBranchesAtom)
+  const protectedLoading = read(codeupProtectedLoadingAtom)
 
   const trimmedRepoFilter = repoFilter.trim().toLowerCase()
   const filteredRepos = trimmedRepoFilter
@@ -400,6 +412,104 @@ export function CodeupView() {
           unit="条"
           onPageChange={goToCodeupPage}
         />
+      ) : null}
+
+      {prefs.codeupRepoId ? (
+        <Stack gap="xs">
+          <Row gap="xs" wrap align="center">
+            <Button
+              size="xs"
+              variant={extraPanel === 'commits' ? 'solid' : 'outline'}
+              tone={extraPanel === 'commits' ? 'accent' : 'neutral'}
+              icon="code"
+              onPress={() =>
+                extraPanel === 'commits'
+                  ? set(codeupExtraPanelAtom, null)
+                  : void loadCodeupCommits()
+              }
+            >
+              提交历史
+            </Button>
+            <Button
+              size="xs"
+              variant={extraPanel === 'protected' ? 'solid' : 'outline'}
+              tone={extraPanel === 'protected' ? 'accent' : 'neutral'}
+              icon="flag"
+              onPress={() =>
+                extraPanel === 'protected'
+                  ? set(codeupExtraPanelAtom, null)
+                  : void loadCodeupProtectedBranches()
+              }
+            >
+              保护分支规则
+            </Button>
+          </Row>
+
+          {extraPanel === 'commits' ? (
+            <Box border radius="md" padding="sm" background="card" gap="xs">
+              <Row justify="between" align="center">
+                <Text size="xs" weight="semibold">
+                  {`近期提交（${commits.length}）`}
+                </Text>
+                <Button size="xs" variant="ghost" onPress={() => set(codeupExtraPanelAtom, null)}>
+                  收起
+                </Button>
+              </Row>
+              {commitsLoading ? <Skeleton shape="text" lines={2} label="正在加载提交历史" /> : null}
+              {!commitsLoading && commits.length === 0 ? (
+                <Text size="xs" muted>
+                  暂无提交记录
+                </Text>
+              ) : null}
+              {commits.map((c) => (
+                <Row key={c.id} justify="between" align="center" gap="xs">
+                  <Row gap="xs" align="center">
+                    <Code>{c.shortId}</Code>
+                    <Text size="xs" truncate>
+                      {c.title}
+                    </Text>
+                  </Row>
+                  <Text size="xs" muted>
+                    {c.authorName}
+                  </Text>
+                </Row>
+              ))}
+            </Box>
+          ) : null}
+
+          {extraPanel === 'protected' ? (
+            <Box border radius="md" padding="sm" background="card" gap="xs">
+              <Row justify="between" align="center">
+                <Text size="xs" weight="semibold">
+                  {`保护分支规则（${protectedRules.length}）`}
+                </Text>
+                <Button size="xs" variant="ghost" onPress={() => set(codeupExtraPanelAtom, null)}>
+                  收起
+                </Button>
+              </Row>
+              {protectedLoading ? (
+                <Skeleton shape="text" lines={2} label="正在加载保护分支规则" />
+              ) : null}
+              {!protectedLoading && protectedRules.length === 0 ? (
+                <Text size="xs" muted>
+                  当前仓库未配置保护分支规则
+                </Text>
+              ) : null}
+              {protectedRules.map((rule) => (
+                <Row key={rule.id} justify="between" align="center" gap="xs" wrap>
+                  <Code>{rule.branch}</Code>
+                  <Row gap="xs" align="center">
+                    <Badge tone={rule.requireReview ? 'success' : 'neutral'}>
+                      {rule.requireReview
+                        ? `需评审${rule.minReviewers ? ` ≥${rule.minReviewers}` : ''}`
+                        : '无强制评审'}
+                    </Badge>
+                  </Row>
+                </Row>
+              ))}
+            </Box>
+          ) : null}
+        </Stack>
       ) : null}
     </Stack>
   )
