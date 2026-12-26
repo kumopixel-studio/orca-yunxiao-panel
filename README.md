@@ -48,6 +48,14 @@ orca plugin install . --approve <fingerprint>
 orca plugin update local.yunxiao-panel
 ```
 
+### 支持云效 Region 版（专属实例域名）
+
+除中心站（`openapi-rdc.aliyuncs.com`）外，插件也支持云效 Region 版（如 `https://<org>-<region>.devops.aliyuncs.com`）：
+
+- 在连接页「Region 版」填写实例访问域名（OpenAPI 地址与 Web 域名相同），可点击 **浏览器授权登录（OAuth）** 一键完成 OAuth 2.0 授权码 + PKCE 授权（自动完成动态客户端注册与令牌刷新）。
+- 也可使用 Region 版个人访问令牌（PAT）连接，此时组织 ID 可留空（自动填充占位值）。
+- 插件会自动移除 OpenAPI 请求路径中的 `/organizations/{organizationId}` 段（与阿里云官方 MCP Server 行为一致）；所有令牌与 OAuth 凭证仅保存在 Orca 加密存储（`secrets`）中，不落明文文件。
+
 ## 界面预览
 
 | 聚焦收件箱 & Agent 工作区闭环 | Codeup PR 评审 & Flow 人工卡点 |
@@ -92,7 +100,7 @@ orca plugin update local.yunxiao-panel
 
 ## 安全说明
 
-- PAT 仅存储在 Orca 加密 secrets 文件中；若 `secrets.protection` 为 `unavailable`，拒绝保存且绝不退回明文存储。
+- PAT 与 OAuth 令牌（含刷新凭证）仅存储在 Orca 加密 secrets 文件中；若 `secrets.protection` 为 `unavailable`，拒绝保存且绝不退回明文存储。
 - 所有日志、错误提示与终端回填文本均过滤令牌。
 - 全部 4 个 Orca Hooks 均配置 `"onError": "pass"`，网络离线或异常绝不阻塞用户操作。
 - SWR 离线缓存（`yunxiao.swrCache`）仅保存非敏感的项目/工作项/PR/流水线摘要。
