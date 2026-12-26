@@ -560,9 +560,18 @@ export type SearchWorkitemsOutput = {
 
 export type YunxiaoHttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE'
 
+export function isRegionApiBaseUrl(baseUrl: string): boolean {
+  try {
+    return new URL(baseUrl).hostname.toLowerCase() !== 'openapi-rdc.aliyuncs.com'
+  } catch {
+    return false
+  }
+}
+
 export function createYunxiaoTransport(options: YunxiaoClientOptions = {}) {
   const fetchFn = options.fetchFn ?? globalThis.fetch
   const baseUrl = (options.baseUrl ?? YUNXIAO_BASE_URL).replace(/\/+$/, '')
+  const regionEdition = isRegionApiBaseUrl(baseUrl)
   const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS
   const retryDelayMs = options.retryDelayMs ?? 400
 
@@ -594,7 +603,11 @@ export function createYunxiaoTransport(options: YunxiaoClientOptions = {}) {
     path: string,
     init: { method: YunxiaoHttpMethod; token: string; body?: unknown; signal?: AbortSignal }
   ): Promise<{ body: unknown; headers: Headers }> {
-    const url = `${baseUrl}${path}`
+    // Region edition OpenAPI routes omit the /organizations/{organizationId} segment.
+    const effectivePath = regionEdition
+      ? path.replace(/(\/oapi\/v1\/[^/]+)\/organizations\/[^/]+/g, '$1')
+      : path
+    const url = `${baseUrl}${effectivePath}`
     const maxAttempts = init.method === 'GET' ? 3 : 1
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
