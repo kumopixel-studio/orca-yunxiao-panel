@@ -27,7 +27,7 @@ orca plugin install kumopixel-studio/orca-yunxiao-panel --approve <fingerprint>
 也可以指定版本安装：
 
 ```powershell
-orca plugin install kumopixel-studio/orca-yunxiao-panel@v1.0.0 --approve <fingerprint>
+orca plugin install kumopixel-studio/orca-yunxiao-panel@v1.0.2 --approve <fingerprint>
 ```
 
 ### 从本地源码目录安装 / 更新

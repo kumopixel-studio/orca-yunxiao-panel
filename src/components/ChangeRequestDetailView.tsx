@@ -77,6 +77,7 @@ import {
   submitMergeFollowup,
   toggleCrCommentResolved
 } from '../codeup-state'
+import { exportPrDiffBoard } from '../focus-state'
 import { getFlowStatusMeta, openPipelineRunDetail } from '../flow-state'
 import {
   copyTextWithFeedback,
@@ -309,6 +310,16 @@ export function ChangeRequestDetailView() {
           >
             复制分支名
           </Button>
+          {detail.diffs.length > 0 ? (
+            <Button
+              size="sm"
+              variant="outline"
+              icon="blocks"
+              onPress={() => void exportPrDiffBoard(detail)}
+            >
+              双栏 Diff 看板
+            </Button>
+          ) : null}
           {open && !confirmClose ? (
             <Button
               size="sm"

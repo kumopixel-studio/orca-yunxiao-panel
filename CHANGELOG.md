@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.0.2 (2026-12-26)
+- **聚焦全类型聚合与按类型完成**：`loadFocusInbox` 并行聚合 `Req / Task / Bug` 三个类别并按更新时间去重排序；在聚焦页一键「标记完成」时按工作项自身类型查询工作流完成状态，避免缺陷/任务复用需求状态 ID。
+- **自动关联 Hook 跨类型匹配**：`workspace.create.after` 新增按分支前缀（`fix/`/`bug/`/`hotfix/` 优先 `Bug`，`task/` 优先 `Task`）跨类型检索关联工作项。
+- **设置实时同步与体检增强**：`subscribeSettingsChanges` 实时监听 `enableHooksEnvInjection`、`enableMcpTokenBridge`、`enablePromptAutoEnrich`；权限体检中心新增 `AI Hooks 与内置 MCP 状态` 检查项。
+- **PR 与流水线详情直出宽屏看板**：在 PR 详情操作栏新增「双栏 Diff 看板」导出按钮，在流水线运行详情标题栏新增「导出宽屏 DAG 看板」按钮，并让聚焦页导出的看板自动携带当前 PR Diff 快照。
+
 ## v1.0.1 (2026-12-26)
 - **修复返回页签错位问题**：
   - 移除 `FocusView`、`WorkspaceContextBar`、`WorkItemDetailView`、`ChangeRequestDetailView` 与 `submitCreateChangeRequest` 在跨模块打开详情/新建表单时强行改写 `activeModule` 的行为，确保从哪个 Tab 打开就返回哪个 Tab，并显示准确的返回文案（如 `← 返回聚焦`、`← 返回工作项详情`、`← 返回 PR 详情`）。

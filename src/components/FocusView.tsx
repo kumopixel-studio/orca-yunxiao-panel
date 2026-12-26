@@ -530,7 +530,11 @@ export function FocusView() {
                         disabled={isBusy}
                         onPress={() =>
                           void completeWorkitemFromFocus(wi.id, {
-                            projectId: wi.spaceId ?? prefs.projectId
+                            projectId: wi.spaceId ?? prefs.projectId,
+                            category:
+                              wi.categoryId === 'Bug' || wi.categoryId === 'Task'
+                                ? wi.categoryId
+                                : 'Req'
                           })
                         }
                       >

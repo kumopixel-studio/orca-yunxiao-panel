@@ -613,6 +613,191 @@ describe('focus stale filtering and actions', () => {
     assert.deepEqual(view.refusals, [])
     await view.unmount()
   })
+
+  test('Focus aggregates Req/Task/Bug in parallel, deduplicates items, and completes Bug using Bug workflow status', async () => {
+    const now = Date.now()
+    const queriedCategories: string[] = []
+    const statusCategories: string[] = []
+    const updatedCalls: { workitemId: string; status?: string }[] = []
+
+    const host = mockHost({
+      settings: { organizationId: 'org-1', pageSize: 20 },
+      secrets: { 'yunxiao.pat': 'tok-1' },
+      storage: {
+        'yunxiao.user': { id: 'u-1', name: '张伟' },
+        'yunxiao.prefs': {
+          activeModule: 'focus',
+          projectId: 'proj-1',
+          category: 'Req',
+          preset: 'all',
+          sprintId: null,
+          sprintName: null,
+          statusIds: [],
+          statusNames: {},
+          search: '',
+          orderBy: 'gmtCreate',
+          sort: 'desc',
+          viewMode: 'list',
+          visibleColumns: [...DEFAULT_VISIBLE_COLUMNS],
+          onlyWithWorkspace: false,
+          lastOrcaProjectId: null,
+          lastAgent: 'claude',
+          codeupRepoId: null,
+          codeupState: 'opened',
+          codeupRole: 'all',
+          flowPipelineId: null,
+          flowStatusFilter: 'all'
+        }
+      },
+      requests: {
+        'yunxiao.getStatus': {
+          configured: true,
+          organizationId: 'org-1',
+          hasToken: true,
+          secretsProtection: 'os-keyring' as const,
+          user: { id: 'u-1', name: '张伟' },
+          pageSize: 20
+        },
+        'yunxiao.listProjects': {
+          ok: true as const,
+          data: {
+            projects: [{ id: 'proj-1', name: '核心系统', customCode: 'CORE', archived: false }],
+            user: { id: 'u-1', name: '张伟' }
+          }
+        },
+        'yunxiao.listStatuses': (input) => {
+          statusCategories.push(input.category)
+          return {
+            ok: true as const,
+            data: {
+              statuses:
+                input.category === 'Bug'
+                  ? [{ id: 'bug-done', name: '已解决' }]
+                  : [{ id: 'req-done', name: '已完成' }],
+              source: 'workflow' as const
+            }
+          }
+        },
+        'yunxiao.listSprints': { ok: true as const, data: { sprints: [] } },
+        'yunxiao.searchWorkitems': (input) => {
+          queriedCategories.push(input.category)
+          const item: WorkItemSummary =
+            input.category === 'Bug'
+              ? {
+                  id: 'wi-bug-1',
+                  serialNumber: 'CORE-55',
+                  subject: '线上崩溃缺陷',
+                  statusId: 'bug-open',
+                  statusName: '处理中',
+                  assignedToId: 'u-1',
+                  assignedToName: '张伟',
+                  creatorId: 'u-1',
+                  creatorName: '张伟',
+                  gmtCreate: now,
+                  gmtModified: now,
+                  sprintName: null,
+                  versions: [],
+                  labels: [],
+                  workitemTypeName: '缺陷',
+                  categoryId: 'Bug'
+                }
+              : {
+                  id: 'wi-req-1',
+                  serialNumber: 'CORE-56',
+                  subject: '共享需求项',
+                  statusId: 'req-open',
+                  statusName: '进行中',
+                  assignedToId: 'u-1',
+                  assignedToName: '张伟',
+                  creatorId: 'u-1',
+                  creatorName: '张伟',
+                  gmtCreate: now - 5000,
+                  gmtModified: now - 5000,
+                  sprintName: null,
+                  versions: [],
+                  labels: [],
+                  workitemTypeName: '需求',
+                  categoryId: 'Req'
+                }
+          return {
+            ok: true as const,
+            data: {
+              items: [item],
+              pagination: {
+                page: 1,
+                perPage: 10,
+                total: 1,
+                totalPages: 1,
+                nextPage: null,
+                hasNextPage: false,
+                hitWindowLimit: false
+              },
+              observedStatuses: []
+            }
+          }
+        },
+        'yunxiao.updateWorkitem': (input) => {
+          updatedCalls.push({ workitemId: input.workitemId, status: input.status })
+          return { ok: true as const, data: { updated: true as const } }
+        },
+        'codeup.listChangeRequests': {
+          ok: true as const,
+          data: {
+            items: [],
+            pagination: {
+              page: 1,
+              perPage: 10,
+              total: 0,
+              totalPages: 0,
+              nextPage: null,
+              hasNextPage: false,
+              hitWindowLimit: false
+            }
+          }
+        },
+        'flow.listPipelineRuns': {
+          ok: true as const,
+          data: {
+            items: [],
+            pagination: {
+              page: 1,
+              perPage: 20,
+              total: 0,
+              totalPages: 0,
+              nextPage: null,
+              hasNextPage: false,
+              hitWindowLimit: false
+            }
+          }
+        },
+        'orca.getWorkspaceState': {
+          ok: true as const,
+          data: { projects: [], workspaces: [], focusedWorkspaceId: null, links: {} }
+        }
+      }
+    })
+
+    const view = await mount(panel, { host })
+    await view.settled()
+
+    assert.ok(queriedCategories.includes('Req'))
+    assert.ok(queriedCategories.includes('Task'))
+    assert.ok(queriedCategories.includes('Bug'))
+    assert.ok(view.find({ text: /线上崩溃缺陷/ }))
+    assert.equal(view.findAll({ text: /共享需求项/ }).length, 1)
+
+    // Complete the top item (Bug CORE-55) -> must fetch Bug statuses, NOT reuse Req statuses.
+    const firstDone = view.find({ role: 'button', text: '完成' })
+    assert.ok(firstDone)
+    await view.press(firstDone!)
+    assert.ok(statusCategories.includes('Bug'))
+    assert.deepEqual(updatedCalls, [{ workitemId: 'wi-bug-1', status: 'bug-done' }])
+
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.warnings, [])
+    assert.deepEqual(view.refusals, [])
+    await view.unmount()
+  })
 })
 
 async function mountedSettled(view: { settled(): Promise<void> }): Promise<void> {

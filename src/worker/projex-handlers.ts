@@ -751,6 +751,17 @@ export function registerProjexHandlers(ctx: WorkerContext): void {
         : {})
     })
 
+    items.push({
+      id: 'orca-hooks-mcp',
+      group: 'orca',
+      name: 'AI Hooks 与内置 MCP 状态',
+      status: 'ok',
+      detail: `上下文注入: ${creds.enableHooksEnvInjection ? '开启' : '关闭'} · MCP PAT 桥接: ${creds.enableMcpTokenBridge ? '开启' : '关闭'} · Prompt 自动摘要: ${creds.enablePromptAutoEnrich ? '开启' : '关闭'}`,
+      ...(!creds.enableMcpTokenBridge
+        ? { hint: '如需让内置 yunxiao MCP Server 开箱即用，可在「多组织与模板」中开启「向 Agent 注入加密 PAT」。' }
+        : {})
+    })
+
     return { items, checkedAt: Date.now() }
   })
 

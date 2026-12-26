@@ -4,7 +4,7 @@
   "execution": "trusted-worker",
   "id": "yunxiao-panel",
   "name": "云效",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "在右侧栏打造 AI 研发交付副驾驶：聚焦收件箱、Projex 工作项、Codeup PR/MR、Flow 流水线审批与产物、TestHub/AppStack/Packages、内置 MCP 与 Hooks、宽屏研发看板与多工作区批量派发。",
   "license": "MIT",
   "author": {

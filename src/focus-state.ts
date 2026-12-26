@@ -1,7 +1,7 @@
 // Focus Inbox, Diagnostics, Daily/Weekly Report, Automations, and Profiles/Bindings state.
 import { atom, files, plugin, read, set, settings } from 'orca'
 import { buildBoardSnapshot, serializeBoardDocument } from './board-model'
-import { clearCodeupState, codeupPrsAtom, loadChangeRequests } from './codeup-state'
+import { clearCodeupState, codeupPrsAtom, crDetailAtom, loadChangeRequests } from './codeup-state'
 import { clearFlowState, flowPipelinesAtom, flowRunDetailAtom, flowRunsAtom, loadFlowPipelines } from './flow-state'
 import {
   loadProjects,
@@ -13,7 +13,9 @@ import {
 } from './panel-state'
 import type {
   CodeupChangeRequest,
+  CodeupChangeRequestDetail,
   DiagnosticCheckItem,
+  FlowPipelineRunDetail,
   FlowPipelineRunSummary,
   OrcaAutomationSummary,
   ReportData,
@@ -160,10 +162,17 @@ export async function completeWorkitemFromFocus(
   if (!workitemId) return
   const prefs = getPrefs()
   const projectId = opts?.projectId ?? prefs.projectId
-  const category = opts?.category ?? prefs.category
+  const knownItem =
+    read(focusWorkitemsAtom).find((wi) => wi.id === workitemId) ??
+    read(workitemsAtom).find((wi) => wi.id === workitemId)
+  const inferredCategory: WorkitemCategory =
+    knownItem?.categoryId === 'Bug' || knownItem?.categoryId === 'Task' || knownItem?.categoryId === 'Req'
+      ? knownItem.categoryId
+      : prefs.category
+  const category = opts?.category ?? inferredCategory
   set(focusBusyItemIdAtom, workitemId)
   try {
-    let statuses = read(workflowStatusesAtom)
+    let statuses = category === prefs.category ? read(workflowStatusesAtom) : []
     let doneStatus = findDoneStatus(statuses)
     if (!doneStatus && projectId) {
       const sRes = await plugin.request('yunxiao.listStatuses', { projectId, category })
@@ -325,10 +334,12 @@ export async function exportBoardSnapshot(): Promise<void> {
     const prefs = getPrefs()
     const items = read(focusWorkitemsAtom).length > 0 ? read(focusWorkitemsAtom) : read(workitemsAtom)
     const runDetail = read(flowRunDetailAtom)
+    const crDetail = read(crDetailAtom)
     const snapshot = buildBoardSnapshot({
       title: '云效研发看板',
       projectId: prefs.projectId,
       workitems: items,
+      ...(crDetail?.diffs.length ? { diffs: crDetail.diffs } : {}),
       pipelineRun: runDetail,
       activeTab: 'kanban'
     })
@@ -343,6 +354,49 @@ export async function exportBoardSnapshot(): Promise<void> {
     }
   } catch (err) {
     showFeedback('error', err instanceof Error ? err.message : '导出看板文件失败。')
+  }
+}
+
+export async function exportPrDiffBoard(detail: CodeupChangeRequestDetail): Promise<void> {
+  try {
+    const snapshot = buildBoardSnapshot({
+      title: `PR #${detail.localId} · ${detail.title}`,
+      projectId: getPrefs().projectId,
+      diffs: detail.diffs,
+      activeTab: 'diff'
+    })
+    const res = await files.saveAs({
+      suggestedName: `pr-${detail.localId}.yunxiao-board.json`,
+      mimeType: 'application/json;charset=utf-8',
+      data: serializeBoardDocument(snapshot)
+    })
+    if (res.status === 'saved') {
+      showFeedback('success', '已导出双栏 Diff 看板文件，在 Orca 中打开即可进入宽屏对比视图')
+    }
+  } catch (err) {
+    showFeedback('error', err instanceof Error ? err.message : '导出双栏 Diff 看板失败。')
+  }
+}
+
+export async function exportPipelineDagBoard(detail: FlowPipelineRunDetail): Promise<void> {
+  try {
+    const name = detail.pipelineName || `流水线 ${detail.pipelineId}`
+    const snapshot = buildBoardSnapshot({
+      title: `${name} #${detail.runId}`,
+      projectId: getPrefs().projectId,
+      pipelineRun: detail,
+      activeTab: 'dag'
+    })
+    const res = await files.saveAs({
+      suggestedName: `flow-${detail.runId}.yunxiao-board.json`,
+      mimeType: 'application/json;charset=utf-8',
+      data: serializeBoardDocument(snapshot)
+    })
+    if (res.status === 'saved') {
+      showFeedback('success', '已导出流水线 DAG 看板文件，在 Orca 中打开即可进入宽屏视图')
+    }
+  } catch (err) {
+    showFeedback('error', err instanceof Error ? err.message : '导出流水线 DAG 看板失败。')
   }
 }
 
@@ -391,27 +445,50 @@ export async function loadFocusInbox(): Promise<void> {
     ]
 
     if (prefs.projectId) {
+      const categories: readonly WorkitemCategory[] = ['Req', 'Task', 'Bug']
       tasks.push(
-        plugin
-          .request('yunxiao.searchWorkitems', {
-            projectId: prefs.projectId,
-            category: prefs.category,
-            preset: 'assignedToMe',
-            statusIds: [],
-            search: '',
-            orderBy: 'gmtCreate',
-            sort: 'desc',
-            page: 1,
-            perPage: 15
-          })
-          .then((res) => {
-            if (res.ok) set(focusWorkitemsAtom, res.data.items)
-            else {
+        Promise.all(
+          categories.map((category) =>
+            plugin
+              .request('yunxiao.searchWorkitems', {
+                projectId: prefs.projectId!,
+                category,
+                preset: 'assignedToMe',
+                statusIds: [],
+                search: '',
+                orderBy: 'gmtCreate',
+                sort: 'desc',
+                page: 1,
+                perPage: 10
+              })
+              .catch(() => null)
+          )
+        ).then((results) => {
+          const merged = new Map<string, WorkItemSummary>()
+          let okCount = 0
+          let firstErr: string | null = null
+          for (const res of results) {
+            if (!res) continue
+            if (res.ok) {
+              okCount += 1
+              for (const wi of res.data.items) {
+                if (!merged.has(wi.id)) merged.set(wi.id, wi)
+              }
+            } else {
               handleUnauthorized(res.error)
-              errors.push(res.error.message)
+              if (res.error.code === 'unauthorized') errors.push(res.error.message)
+              else if (!firstErr) firstErr = res.error.message
             }
-          })
-          .catch(() => undefined)
+          }
+          if (okCount > 0) {
+            const sorted = Array.from(merged.values()).sort(
+              (a, b) => (b.gmtModified ?? b.gmtCreate ?? 0) - (a.gmtModified ?? a.gmtCreate ?? 0)
+            )
+            set(focusWorkitemsAtom, sorted)
+          } else if (firstErr) {
+            errors.push(firstErr)
+          }
+        })
       )
     }
 

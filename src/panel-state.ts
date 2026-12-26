@@ -1902,6 +1902,18 @@ export function subscribeSettingsChanges(ctx: PanelContext): void {
         void settings.get('autoRefreshOnTrigger').then((val) => {
           if (typeof val === 'boolean') set(autoRefreshOnTriggerAtom, val)
         })
+      } else if (key === 'enableHooksEnvInjection') {
+        void settings.get('enableHooksEnvInjection').then((val) => {
+          if (typeof val === 'boolean') set(enableHooksEnvInjectionAtom, val)
+        })
+      } else if (key === 'enableMcpTokenBridge') {
+        void settings.get('enableMcpTokenBridge').then((val) => {
+          if (typeof val === 'boolean') set(enableMcpTokenBridgeAtom, val)
+        })
+      } else if (key === 'enablePromptAutoEnrich') {
+        void settings.get('enablePromptAutoEnrich').then((val) => {
+          if (typeof val === 'boolean') set(enablePromptAutoEnrichAtom, val)
+        })
       } else if (
         key === 'promptTemplateWorkitem' ||
         key === 'promptTemplateReview' ||

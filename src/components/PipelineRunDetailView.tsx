@@ -50,6 +50,7 @@ import {
   toggleFlowAutoRefresh,
   togglePipelineJobLog
 } from '../flow-state'
+import { exportPipelineDagBoard } from '../focus-state'
 import { copyTextWithFeedback, formatDateTime, getDetailBackLabel } from '../panel-state'
 import { isSafeExternalUrl } from '../task-actions'
 import { ConfirmBar, ErrorCallout, LoadingBar, openSafeExternalUrl, SubViewHeader } from './shared'
@@ -75,6 +76,16 @@ export function PipelineRunDetailView() {
       refreshing={loading && Boolean(detail)}
       actions={
         <Row gap="xs" align="center">
+          {detail ? (
+            <IconButton
+              icon="blocks"
+              label="导出宽屏 DAG 看板"
+              tooltip="导出为宽屏 DAG 看板"
+              variant="outline"
+              size="sm"
+              onPress={() => void exportPipelineDagBoard(detail)}
+            />
+          ) : null}
           {safeRunUrl ? (
             <IconButton
               icon="open-external"

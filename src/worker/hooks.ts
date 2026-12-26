@@ -49,6 +49,17 @@ function extractOutputString(output: unknown): string {
   }
 }
 
+export function inferCategorySearchOrder(
+  branch: string,
+  fallback: WorkitemCategory
+): WorkitemCategory[] {
+  const b = branch.trim()
+  if (/^(fix|bug|hotfix)[/-]/i.test(b)) return ['Bug', 'Task', 'Req']
+  if (/^task[/-]/i.test(b)) return ['Task', 'Bug', 'Req']
+  const all: WorkitemCategory[] = ['Req', 'Task', 'Bug']
+  return [fallback, ...all.filter((c) => c !== fallback)]
+}
+
 export function registerWorkerHooks(ctx: WorkerContext): void {
   const { orca } = ctx
   if (!orca.hooks || typeof orca.hooks.on !== 'function') return
@@ -77,23 +88,31 @@ export function registerWorkerHooks(ctx: WorkerContext): void {
         rawCat === 'Bug' || rawCat === 'Task' ? rawCat : 'Req'
 
       const { client } = ctx.getClients(creds.apiBaseUrl)
-      const res = await client.searchWorkitems({
-        orgId: creds.organizationId,
-        token: creds.token,
-        projectId,
-        category,
-        preset: 'all',
-        statusIds: [],
-        search: '',
-        serialNumber: serial,
-        orderBy: 'gmtCreate',
-        sort: 'desc',
-        page: 1,
-        perPage: 5
-      })
-      const match = res.items.find(
-        (wi) => wi.serialNumber.trim().toUpperCase() === serial.toUpperCase()
-      )
+      const order = inferCategorySearchOrder(event.branch, category)
+      let match: Awaited<ReturnType<typeof client.searchWorkitems>>['items'][number] | undefined
+      for (const cat of order) {
+        const res = await client
+          .searchWorkitems({
+            orgId: creds.organizationId,
+            token: creds.token,
+            projectId,
+            category: cat,
+            preset: 'all',
+            statusIds: [],
+            search: '',
+            serialNumber: serial,
+            orderBy: 'gmtCreate',
+            sort: 'desc',
+            page: 1,
+            perPage: 5
+          })
+          .catch(() => null)
+        if (!res) continue
+        match = res.items.find(
+          (wi) => wi.serialNumber.trim().toUpperCase() === serial.toUpperCase()
+        )
+        if (match) break
+      }
       if (!match) return
 
       await ctx.upsertWorkspaceLink(match.id, {

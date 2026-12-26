@@ -951,4 +951,68 @@ describe('worker', () => {
     assert.deepEqual(worker.refusals, [])
     await worker.deactivate()
   })
+
+  test('workspace.create.after matches Bug across categories on fix/ branch and diagnostics reports Hooks/MCP state', async () => {
+    const host = mockHost({
+      settings: {
+        organizationId: 'org-1',
+        pageSize: 20,
+        enableHooksEnvInjection: true,
+        enableMcpTokenBridge: false,
+        enablePromptAutoEnrich: false
+      },
+      secrets: { [SECRET_TOKEN_KEY]: TOKEN },
+      storage: {
+        'yunxiao.prefs': { projectId: 'proj-1', category: 'Req' }
+      }
+    })
+    const worker = await mountWorker(
+      {
+        default: createActivate({
+          fetchFn: async (url, init) => {
+            const u = String(url)
+            if (u.includes('/workitems:search')) {
+              const body = init?.body ? JSON.parse(String(init.body)) : {}
+              if (body.category === 'Bug') {
+                return jsonResponse([
+                  {
+                    id: 'wi-bug-55',
+                    serialNumber: 'CORE-55',
+                    subject: '修复空指针崩溃'
+                  }
+                ])
+              }
+              return jsonResponse([])
+            }
+            if (u.includes('/platform/user')) return jsonResponse({ id: 'u-1', name: '张伟' })
+            return jsonResponse([])
+          }
+        })
+      },
+      { host }
+    )
+
+    await worker.hooks.fire('workspace.create.after', {
+      workspaceId: 'ws-fix-55',
+      kind: 'worktree',
+      path: 'C:/repo-fix',
+      branch: 'fix/CORE-55'
+    })
+    // Wait briefly for observe-only async handler to complete linking.
+    await new Promise((r) => setTimeout(r, 30))
+
+    assert.ok(
+      worker.posts.some(
+        (p) => p.event === 'yunxiao.workitemAutoLinked' && (p.payload as { serial?: string })?.serial === 'CORE-55'
+      )
+    )
+
+    const diag = await worker.request('yunxiao.runDiagnostics', {})
+    const hooksDiag = diag.items.find((it) => it.id === 'orca-hooks-mcp')
+    assert.ok(hooksDiag)
+    assert.ok(hooksDiag!.detail.includes('上下文注入: 开启'))
+    assert.ok(hooksDiag!.detail.includes('MCP PAT 桥接: 关闭'))
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
+  })
 })
