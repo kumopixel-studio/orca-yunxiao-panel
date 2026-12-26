@@ -10,6 +10,7 @@ import type {
   FlowStatusFilter,
   PaginationMeta
 } from './protocol'
+import { stripAnsi } from './task-actions'
 import {
   asRecord,
   asString,
@@ -25,6 +26,7 @@ import {
 
 const enc = encodeURIComponent
 const MAX_JOB_LOG_CHARS = 48000
+const MAX_FULL_JOB_LOG_CHARS = 1024 * 1024
 
 function normalizePipeline(raw: unknown): FlowPipeline | null {
   const obj = asRecord(raw)
@@ -39,6 +41,38 @@ function normalizePipeline(raw: unknown): FlowPipeline | null {
   }
 }
 
+function extractRunBranchMeta(obj: Record<string, unknown>): {
+  branch: string | null
+  commitId: string | null
+} {
+  let branch = asString(obj.branch)
+  let commitId = asString(obj.commitId)
+  const sources = Array.isArray(obj.sources) ? obj.sources : []
+  for (const s of sources) {
+    const sObj = asRecord(s)
+    if (!sObj) continue
+    const data = asRecord(sObj.data) ?? sObj
+    if (!branch) {
+      branch = asString(data.branch) ?? asString(data.commitRef) ?? asString(sObj.branch)
+    }
+    if (!commitId) {
+      commitId = asString(data.commitId) ?? asString(data.commit) ?? asString(data.lastCommitId)
+    }
+    if (branch && commitId) break
+  }
+  if (!branch && Array.isArray(obj.globalParams)) {
+    for (const gp of obj.globalParams) {
+      const g = asRecord(gp)
+      const key = g ? (asString(g.key) ?? '') : ''
+      if (/CI_COMMIT_REF_NAME/i.test(key)) {
+        branch = asString(g?.value)
+        break
+      }
+    }
+  }
+  return { branch, commitId }
+}
+
 function normalizeRunSummary(raw: unknown, fallbackPipelineId: string): FlowPipelineRunSummary | null {
   const obj = asRecord(raw)
   if (!obj) return null
@@ -47,6 +81,7 @@ function normalizeRunSummary(raw: unknown, fallbackPipelineId: string): FlowPipe
   const pipelineId = asString(obj.pipelineId) ?? fallbackPipelineId
   const rawMode = obj.triggerMode
   const triggerMode = typeof rawMode === 'number' && Number.isFinite(rawMode) ? rawMode : null
+  const { branch, commitId } = extractRunBranchMeta(obj)
   return {
     runId,
     pipelineId,
@@ -54,7 +89,9 @@ function normalizeRunSummary(raw: unknown, fallbackPipelineId: string): FlowPipe
     triggerMode,
     creator: asString(obj.creator) ?? asString(obj.creatorAccountId),
     startTime: parseTimestamp(obj.startTime ?? obj.createTime),
-    endTime: parseTimestamp(obj.endTime ?? obj.updateTime)
+    endTime: parseTimestamp(obj.endTime ?? obj.updateTime),
+    ...(branch ? { branch } : {}),
+    ...(commitId ? { commitId } : {})
   }
 }
 
@@ -293,7 +330,8 @@ export function createFlowClient(options: YunxiaoClientOptions = {}) {
       pipelineId: string,
       runId: string,
       jobId: string,
-      signal?: AbortSignal
+      signal?: AbortSignal,
+      options?: { full?: boolean }
     ): Promise<FlowJobLog> {
       try {
         const { body } = await requestJson(
@@ -301,13 +339,15 @@ export function createFlowClient(options: YunxiaoClientOptions = {}) {
           { method: 'GET', token, signal }
         )
         const obj = asRecord(body)
-        const rawContent =
+        const rawContent = stripAnsi(
           (obj ? asString(obj.content) : typeof body === 'string' ? body : '') ?? ''
+        )
         const more = obj?.more === true
+        const limit = options?.full ? MAX_FULL_JOB_LOG_CHARS : MAX_JOB_LOG_CHARS
 
-        if (rawContent.length > MAX_JOB_LOG_CHARS) {
+        if (rawContent.length > limit) {
           const prefix = '...（前面日志过长已省略，以下为末尾日志）\n'
-          const tail = rawContent.slice(-(MAX_JOB_LOG_CHARS - prefix.length))
+          const tail = rawContent.slice(-(limit - prefix.length))
           return { content: `${prefix}${tail}`, truncated: true, more }
         }
         return { content: rawContent, truncated: false, more }
@@ -320,7 +360,12 @@ export function createFlowClient(options: YunxiaoClientOptions = {}) {
       orgId: string,
       token: string,
       pipelineId: string,
-      params: { branch?: string; comment?: string; signal?: AbortSignal } = {}
+      params: {
+        branch?: string
+        comment?: string
+        envs?: Record<string, string>
+        signal?: AbortSignal
+      } = {}
     ): Promise<{ runId: string }> {
       const paramsObj: Record<string, unknown> = {}
       const branch = params.branch?.trim()
@@ -336,6 +381,9 @@ export function createFlowClient(options: YunxiaoClientOptions = {}) {
       }
       if (params.comment?.trim()) {
         paramsObj.comment = params.comment.trim()
+      }
+      if (params.envs && Object.keys(params.envs).length > 0) {
+        paramsObj.envs = params.envs
       }
 
       const bodyPayload =

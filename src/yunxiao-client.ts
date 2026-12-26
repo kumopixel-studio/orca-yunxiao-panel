@@ -20,6 +20,7 @@ import type {
   YunxiaoUser
 } from './protocol'
 import { formatContentForDisplay } from './richtext'
+import { isStrictSerialNumber } from './task-actions'
 
 export const YUNXIAO_BASE_URL = 'https://openapi-rdc.aliyuncs.com'
 export const MAX_PAGINATION_WINDOW = 10000
@@ -101,18 +102,50 @@ type FilterCondition = {
 
 export function buildWorkitemConditions(params: {
   search?: string
+  serialNumber?: string
+  parentId?: string
   statusIds?: string[]
   sprintId?: string | null
   preset?: PresetFilter
   userId?: string | null
 }): string | undefined {
   const filters: FilterCondition[] = []
+  const explicitSerial = params.serialNumber?.trim()
   const keyword = params.search?.trim()
-  if (keyword) {
+  if (explicitSerial) {
+    filters.push({
+      fieldIdentifier: 'serialNumber',
+      operator: 'CONTAINS',
+      value: [explicitSerial.toUpperCase()],
+      toValue: null,
+      className: 'string',
+      format: 'input'
+    })
+  } else if (keyword && isStrictSerialNumber(keyword)) {
+    filters.push({
+      fieldIdentifier: 'serialNumber',
+      operator: 'CONTAINS',
+      value: [keyword.toUpperCase()],
+      toValue: null,
+      className: 'string',
+      format: 'input'
+    })
+  } else if (keyword) {
     filters.push({
       fieldIdentifier: 'subject',
       operator: 'CONTAINS',
       value: [keyword],
+      toValue: null,
+      className: 'string',
+      format: 'input'
+    })
+  }
+  const parentId = params.parentId?.trim()
+  if (parentId) {
+    filters.push({
+      fieldIdentifier: 'parentId',
+      operator: 'EQUALS',
+      value: [parentId],
       toValue: null,
       className: 'string',
       format: 'input'
@@ -316,7 +349,18 @@ function normalizeWorkitem(raw: unknown): WorkItemSummary | null {
     : null
 
   const sprintObj = asRecord(obj.sprint)
+  const sprintId = sprintObj ? asString(sprintObj.id) : asString(obj.sprintId)
   const sprintName = sprintObj ? asString(sprintObj.name) : asString(obj.sprintName)
+  const spaceObj = asRecord(obj.space)
+  const spaceId = (spaceObj ? asString(spaceObj.id) : null) ?? asString(obj.spaceId)
+  const parentObj = asRecord(obj.parent)
+  const parentId = (parentObj ? asString(parentObj.id) : null) ?? asString(obj.parentId)
+  const priorityObj = asRecord(obj.priority)
+  const priority =
+    (priorityObj ? (asString(priorityObj.name) ?? asString(priorityObj.displayName)) : null) ??
+    asString(obj.priorityName) ??
+    asString(obj.priority)
+  const webUrl = asString(obj.url) ?? asString(obj.webUrl)
 
   const versionsRaw = Array.isArray(obj.versions) ? obj.versions : []
   const versions = versionsRaw
@@ -361,10 +405,15 @@ function normalizeWorkitem(raw: unknown): WorkItemSummary | null {
     gmtCreate: parseTimestamp(obj.gmtCreate),
     gmtModified: parseTimestamp(obj.gmtModified),
     sprintName,
+    ...(sprintId ? { sprintId } : {}),
+    ...(spaceId ? { spaceId } : {}),
+    ...(parentId ? { parentId } : {}),
+    ...(priority ? { priority } : {}),
     versions,
     labels,
     workitemTypeName,
-    categoryId: asString(obj.categoryId)
+    categoryId: asString(obj.categoryId),
+    ...(webUrl ? { webUrl } : {})
   }
 }
 
@@ -481,6 +530,7 @@ export type YunxiaoClientOptions = {
   fetchFn?: typeof fetch
   baseUrl?: string
   timeoutMs?: number
+  retryDelayMs?: number
 }
 
 export type SearchWorkitemsParams = {
@@ -490,9 +540,11 @@ export type SearchWorkitemsParams = {
   category: WorkitemCategory
   preset: PresetFilter
   sprintId?: string | null
+  parentId?: string | null
   userId?: string | null
   statusIds: string[]
   search: string
+  serialNumber?: string
   orderBy: SortField
   sort: SortDirection
   page: number
@@ -512,79 +564,127 @@ export function createYunxiaoTransport(options: YunxiaoClientOptions = {}) {
   const fetchFn = options.fetchFn ?? globalThis.fetch
   const baseUrl = (options.baseUrl ?? YUNXIAO_BASE_URL).replace(/\/+$/, '')
   const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS
+  const retryDelayMs = options.retryDelayMs ?? 400
+
+  const sleep = (ms: number, signal?: AbortSignal): Promise<void> =>
+    new Promise((resolve, reject) => {
+      if (ms <= 0) {
+        if (signal?.aborted) reject(new YunxiaoApiError('network_error', '请求已取消', { retryable: true }))
+        else resolve()
+        return
+      }
+      const onAbort = () => {
+        clearTimeout(t)
+        reject(new YunxiaoApiError('network_error', '请求已取消', { retryable: true }))
+      }
+      const t = setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort)
+        resolve()
+      }, ms)
+      if (signal) {
+        if (signal.aborted) {
+          onAbort()
+          return
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+      }
+    })
 
   async function requestJson(
     path: string,
     init: { method: YunxiaoHttpMethod; token: string; body?: unknown; signal?: AbortSignal }
   ): Promise<{ body: unknown; headers: Headers }> {
     const url = `${baseUrl}${path}`
-    const controller = new AbortController()
-    let timedOut = false
+    const maxAttempts = init.method === 'GET' ? 3 : 1
 
-    const onExternalAbort = () => controller.abort()
-    if (init.signal) {
-      if (init.signal.aborted) {
-        throw new YunxiaoApiError('network_error', '请求已取消', { retryable: true })
-      }
-      init.signal.addEventListener('abort', onExternalAbort, { once: true })
-    }
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      const controller = new AbortController()
+      let timedOut = false
 
-    const timer = setTimeout(() => {
-      timedOut = true
-      controller.abort()
-    }, timeoutMs)
-
-    try {
-      const response = await fetchFn(url, {
-        method: init.method,
-        headers: {
-          'Content-Type': 'application/json',
-          'x-yunxiao-token': init.token
-        },
-        body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
-        signal: controller.signal
-      })
-
-      const text = await response.text()
-      if (!response.ok) {
-        throw mapHttpError(response.status, text, init.token)
-      }
-
-      if (!text.trim()) {
-        return { body: null, headers: response.headers }
-      }
-      try {
-        return { body: JSON.parse(text), headers: response.headers }
-      } catch {
-        // Some Flow endpoints return a bare numeric string (e.g. pipelineRunId).
-        if (/^-?\d+(\.\d+)?$/.test(text.trim())) {
-          return { body: Number(text.trim()), headers: response.headers }
-        }
-        throw new YunxiaoApiError('api_error', '云效返回了无法解析的响应内容', {
-          status: response.status,
-          retryable: false
-        })
-      }
-    } catch (err) {
-      if (err instanceof YunxiaoApiError) throw err
-      if (timedOut) {
-        throw new YunxiaoApiError('network_error', '请求云效超时，请检查网络后重试', { retryable: true })
-      }
-      if (init.signal?.aborted) {
-        throw new YunxiaoApiError('network_error', '请求已取消', { retryable: true })
-      }
-      const rawMsg = err instanceof Error ? err.message : String(err)
-      throw new YunxiaoApiError(
-        'network_error',
-        `网络请求失败：${sanitizeText(rawMsg, init.token)}`,
-        { retryable: true }
-      )
-    } finally {
-      clearTimeout(timer)
+      const onExternalAbort = () => controller.abort()
       if (init.signal) {
-        init.signal.removeEventListener('abort', onExternalAbort)
+        if (init.signal.aborted) {
+          throw new YunxiaoApiError('network_error', '请求已取消', { retryable: true })
+        }
+        init.signal.addEventListener('abort', onExternalAbort, { once: true })
+      }
+
+      const timer = setTimeout(() => {
+        timedOut = true
+        controller.abort()
+      }, timeoutMs)
+
+      try {
+        const response = await fetchFn(url, {
+          method: init.method,
+          headers: {
+            'Content-Type': 'application/json',
+            'x-yunxiao-token': init.token
+          },
+          body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+          signal: controller.signal
+        })
+
+        const text = await response.text()
+        if (!response.ok) {
+          const isRetryableStatus =
+            response.status === 429 ||
+            response.status === 502 ||
+            response.status === 503 ||
+            response.status === 504
+          if (attempt < maxAttempts && isRetryableStatus) {
+            const retryAfterRaw = response.headers.get('retry-after')
+            const retryAfterSec = retryAfterRaw ? Number.parseFloat(retryAfterRaw) : Number.NaN
+            const waitMs =
+              Number.isFinite(retryAfterSec) && retryAfterSec >= 0
+                ? Math.min(5000, Math.round(retryAfterSec * 1000))
+                : retryDelayMs * 2 ** (attempt - 1)
+            clearTimeout(timer)
+            if (init.signal) init.signal.removeEventListener('abort', onExternalAbort)
+            await sleep(waitMs, init.signal)
+            continue
+          }
+          throw mapHttpError(response.status, text, init.token)
+        }
+
+        if (!text.trim()) {
+          return { body: null, headers: response.headers }
+        }
+        try {
+          return { body: JSON.parse(text), headers: response.headers }
+        } catch {
+          // Some Flow endpoints return a bare numeric string (e.g. pipelineRunId).
+          if (/^-?\d+(\.\d+)?$/.test(text.trim())) {
+            return { body: Number(text.trim()), headers: response.headers }
+          }
+          throw new YunxiaoApiError('api_error', '云效返回了无法解析的响应内容', {
+            status: response.status,
+            retryable: false
+          })
+        }
+      } catch (err) {
+        if (err instanceof YunxiaoApiError) throw err
+        if (timedOut) {
+          throw new YunxiaoApiError('network_error', '请求云效超时，请检查网络后重试', { retryable: true })
+        }
+        if (init.signal?.aborted) {
+          throw new YunxiaoApiError('network_error', '请求已取消', { retryable: true })
+        }
+        const rawMsg = err instanceof Error ? err.message : String(err)
+        throw new YunxiaoApiError(
+          'network_error',
+          `网络请求失败：${sanitizeText(rawMsg, init.token)}`,
+          { retryable: true }
+        )
+      } finally {
+        clearTimeout(timer)
+        if (init.signal) {
+          init.signal.removeEventListener('abort', onExternalAbort)
+        }
       }
     }
+
+    throw new YunxiaoApiError('network_error', '网络请求失败，请稍后重试', { retryable: true })
   }
 
   return { requestJson }
@@ -761,6 +861,8 @@ export function createYunxiaoClient(options: YunxiaoClientOptions = {}) {
 
       const conditions = buildWorkitemConditions({
         search: params.search,
+        serialNumber: params.serialNumber,
+        parentId: params.parentId,
         statusIds: params.statusIds,
         sprintId: params.sprintId,
         preset: params.preset,
@@ -896,6 +998,9 @@ export function createYunxiaoClient(options: YunxiaoClientOptions = {}) {
       assignedTo: string
       subject: string
       description?: string
+      sprint?: string
+      parentId?: string
+      priority?: string
       signal?: AbortSignal
     }): Promise<WorkItemSummary> {
       const payload: Record<string, unknown> = {
@@ -909,6 +1014,9 @@ export function createYunxiaoClient(options: YunxiaoClientOptions = {}) {
         payload.description = desc
         payload.formatType = 'MARKDOWN'
       }
+      if (params.sprint?.trim()) payload.sprint = params.sprint.trim()
+      if (params.parentId?.trim()) payload.parentId = params.parentId.trim()
+      if (params.priority?.trim()) payload.priority = params.priority.trim()
 
       try {
         const { body } = await requestJson(
@@ -1082,17 +1190,69 @@ export function createYunxiaoClient(options: YunxiaoClientOptions = {}) {
       return members
     },
 
+    async listChildWorkitems(
+      orgId: string,
+      token: string,
+      projectId: string,
+      parentId: string,
+      signal?: AbortSignal
+    ): Promise<WorkItemSummary[]> {
+      const categories: WorkitemCategory[] = ['Task', 'Req', 'Bug']
+      const seen = new Set<string>()
+      const items: WorkItemSummary[] = []
+      const conditions = buildWorkitemConditions({ parentId })
+      for (const category of categories) {
+        try {
+          const { body } = await requestJson(
+            `/oapi/v1/projex/organizations/${enc(orgId)}/workitems:search`,
+            {
+              method: 'POST',
+              token,
+              body: {
+                spaceId: projectId,
+                spaceType: 'Project',
+                category,
+                page: 1,
+                perPage: 50,
+                ...(conditions ? { conditions } : {})
+              },
+              signal
+            }
+          )
+          for (const raw of extractArray(body)) {
+            const wi = normalizeWorkitem(raw)
+            if (wi && wi.id !== parentId && !seen.has(wi.id)) {
+              seen.add(wi.id)
+              items.push(wi)
+            }
+          }
+        } catch (err) {
+          if (err instanceof YunxiaoApiError && err.code === 'unauthorized') throw err
+        }
+      }
+      return items
+    },
+
     async updateWorkitem(params: {
       orgId: string
       token: string
       workitemId: string
       status?: string
       assignedTo?: string
+      subject?: string
+      description?: string
+      sprint?: string
       signal?: AbortSignal
     }): Promise<{ updated: true }> {
       const payload: Record<string, unknown> = {}
       if (params.status?.trim()) payload.status = params.status.trim()
       if (params.assignedTo?.trim()) payload.assignedTo = params.assignedTo.trim()
+      if (params.subject?.trim()) payload.subject = params.subject.trim()
+      if (params.description !== undefined) {
+        payload.description = params.description
+        payload.formatType = 'MARKDOWN'
+      }
+      if (params.sprint?.trim()) payload.sprint = params.sprint.trim()
       if (Object.keys(payload).length === 0) {
         throw new YunxiaoApiError('invalid_input', '没有需要更新的字段', { retryable: false })
       }

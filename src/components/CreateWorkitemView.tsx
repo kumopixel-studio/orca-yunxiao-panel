@@ -24,6 +24,8 @@ import {
   createCategoryAtom,
   createDescDraftAtom,
   createErrorAtom,
+  createPriorityAtom,
+  createSprintIdAtom,
   createSubjectDraftAtom,
   createSubmittingAtom,
   createTypeIdAtom,
@@ -38,6 +40,7 @@ import {
   prefsAtom,
   projectsAtom,
   setCreateCategory,
+  sprintsAtom,
   submitCreateWorkitem,
   workitemsAtom
 } from '../panel-state'
@@ -69,6 +72,9 @@ export function CreateWorkitemView() {
   const orgMembers = read(orgMembersAtom)
   const membersLoading = read(orgMembersLoadingAtom)
   const workitems = read(workitemsAtom)
+  const sprints = read(sprintsAtom)
+  const selectedSprintId = read(createSprintIdAtom)
+  const selectedPriority = read(createPriorityAtom)
 
   const currentProject = projects.find((p) => p.id === prefs.projectId)
   const projectLabel = currentProject
@@ -253,6 +259,43 @@ export function CreateWorkitemView() {
             set(createDescDraftAtom, val)
             if (errorMsg) set(createErrorAtom, null)
           }}
+        />
+      </Field>
+
+      {sprints.length > 0 ? (
+        <Field label="所属迭代（可选）">
+          <Select
+            label="所属迭代"
+            labelHidden
+            value={
+              selectedSprintId && sprints.some((s) => s.id === selectedSprintId)
+                ? selectedSprintId
+                : '__none__'
+            }
+            options={[
+              { value: '__none__', label: '不指定迭代' },
+              ...sprints.map((s) => ({ value: s.id, label: s.name }))
+            ]}
+            disabled={submitting}
+            onChange={(val) => set(createSprintIdAtom, val === '__none__' ? '' : val)}
+          />
+        </Field>
+      ) : null}
+
+      <Field label="优先级（可选）">
+        <Select
+          label="优先级"
+          labelHidden
+          value={selectedPriority || '__none__'}
+          options={[
+            { value: '__none__', label: '默认优先级' },
+            { value: '紧急', label: '紧急' },
+            { value: '高', label: '高' },
+            { value: '中', label: '中' },
+            { value: '低', label: '低' }
+          ]}
+          disabled={submitting}
+          onChange={(val) => set(createPriorityAtom, val === '__none__' ? '' : val)}
         />
       </Field>
 

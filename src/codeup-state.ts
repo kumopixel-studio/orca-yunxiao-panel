@@ -1,6 +1,6 @@
 // Codeup (Repositories & Change Requests / PR) state atoms and async actions.
 
-import { atom, plugin, read, set, type Tone } from 'orca'
+import { atom, files, plugin, read, set, type Tone } from 'orca'
 import {
   closeDetail,
   EMPTY_PAGINATION,
@@ -11,10 +11,12 @@ import {
   normalizePrLinks,
   observedStatusesAtom,
   openWorkspaceComposerForTarget,
+  orcaAgentsByWorkspaceAtom,
   orcaWorkspacesAtom,
   pageSizeAtom,
   patchPrefs,
   prLinksAtom,
+  promptTemplatesAtom,
   recordWorkitemPrLink,
   setActiveModule,
   showFeedback,
@@ -28,10 +30,12 @@ import type {
   CodeupBranch,
   CodeupChangeRequest,
   CodeupChangeRequestDetail,
+  CodeupGitPreflight,
   CodeupMergeType,
   CodeupRepo,
   CodeupRoleFilter,
   CodeupStateFilter,
+  FlowPipelineRunSummary,
   PaginationMeta,
   WorkItemDetail,
   WorkItemSummary,
@@ -41,6 +45,7 @@ import {
   buildChangeRequestFixCommentsPrompt,
   buildChangeRequestReviewPrompt,
   buildPrDraftFromWorkitem,
+  buildPrPatchExport,
   extractSerialNumberFromText,
   findCompletedStatus,
   suggestBranchName
@@ -72,6 +77,13 @@ export const crDetailErrorAtom = atom<YunxiaoError | null>(null)
 export const crCommentDraftAtom = atom<string>('')
 export const crCommentSubmittingAtom = atom<boolean>(false)
 export const crCommentErrorAtom = atom<string | null>(null)
+export const crCommentFilterAtom = atom<'all' | 'unresolved'>('all')
+export const crInlineTargetAtom = atom<{ filePath: string; lineNumber: string; content: string } | null>(null)
+export const crInlineSubmittingAtom = atom<boolean>(false)
+export const crConfirmCloseAtom = atom<boolean>(false)
+export const crBranchRunsAtom = atom<FlowPipelineRunSummary[]>([])
+export const crBranchRunsLoadingAtom = atom<boolean>(false)
+export const crTerminalReviewBusyAtom = atom<boolean>(false)
 
 export const crReviewCommentAtom = atom<string>('')
 export const crReviewSubmittingAtom = atom<boolean>(false)
@@ -94,7 +106,12 @@ export const createCrTargetBranchAtom = atom<string>('')
 export const createCrTitleAtom = atom<string>('')
 export const createCrDescAtom = atom<string>('')
 export const createCrReviewerIdAtom = atom<string>('')
+export const createCrReviewerIdsAtom = atom<string[]>([])
 export const createCrReviewerFilterAtom = atom<string>('')
+export const createCrCustomBranchAtom = atom<boolean>(false)
+export const createCrPreflightAtom = atom<CodeupGitPreflight | null>(null)
+export const createCrPreflightLoadingAtom = atom<boolean>(false)
+export const createCrDraftLoadingAtom = atom<boolean>(false)
 export const createCrSubmittingAtom = atom<boolean>(false)
 export const createCrErrorAtom = atom<string | null>(null)
 export const createCrWorkitemContextAtom = atom<{
@@ -122,12 +139,26 @@ let codeupRunId = 0
 let prListReqSeq = 0
 let prDetailReqSeq = 0
 let branchesReqSeq = 0
+let repoMatchTimer: ReturnType<typeof setTimeout> | null = null
 
 export function resetCodeupLifecycle(): void {
   codeupRunId += 1
   prListReqSeq = 0
   prDetailReqSeq = 0
   branchesReqSeq = 0
+  if (repoMatchTimer !== null) {
+    clearTimeout(repoMatchTimer)
+    repoMatchTimer = null
+  }
+}
+
+export function scheduleCodeupRepoRematch(): void {
+  if (!read(codeupLoadedAtom)) return
+  if (repoMatchTimer !== null) clearTimeout(repoMatchTimer)
+  repoMatchTimer = setTimeout(() => {
+    repoMatchTimer = null
+    void loadCodeupRepos()
+  }, 400)
 }
 
 export function clearCodeupState(): void {
@@ -424,6 +455,9 @@ export async function openChangeRequestDetail(repoId: string, localId: string): 
     set(crReviewCommentAtom, '')
     set(crMergeMessageAtom, '')
     set(crMergeConfirmAtom, false)
+    set(crConfirmCloseAtom, false)
+    set(crInlineTargetAtom, null)
+    set(crBranchRunsAtom, [])
     set(crDetailAtom, null)
     set(crDetailTabAtom, 'overview')
   }
@@ -580,6 +614,26 @@ export async function submitCrMerge(): Promise<void> {
     })
     set(mergeFollowupStatusIdAtom, completed?.id ?? '')
     set(mergeFollowupCommentAtom, false)
+    if (linkedWi && allStatuses.length === 0) {
+      const targetProj = getPrefs().projectId
+      if (targetProj) {
+        void plugin
+          .request('yunxiao.listStatuses', {
+            projectId: targetProj,
+            category: getPrefs().category
+          })
+          .then((stRes) => {
+            if (stRes.ok && stRes.data.statuses.length > 0) {
+              set(workflowStatusesAtom, stRes.data.statuses)
+              const matchedDone = findCompletedStatus(stRes.data.statuses)
+              if (matchedDone && !read(mergeFollowupStatusIdAtom)) {
+                set(mergeFollowupStatusIdAtom, matchedDone.id)
+              }
+            }
+          })
+          .catch(() => undefined)
+      }
+    }
     showFeedback('success', `已合并 PR #${detail.localId}`)
     void openChangeRequestDetail(detail.projectId, detail.localId)
     void loadChangeRequests(read(codeupPageAtom))
@@ -640,15 +694,229 @@ export function launchAgentFixCommentsForCr(detail: CodeupChangeRequestDetail): 
 }
 
 export function launchAgentReviewForCr(detail: CodeupChangeRequestDetail): void {
+  const tpls = read(promptTemplatesAtom)
   openWorkspaceComposerForTarget({
     kind: 'pr',
     id: `pr:${detail.projectId}:${detail.localId}`,
     badge: `PR #${detail.localId}`,
     title: detail.title,
     suggestedBranch: detail.sourceBranch || `pr-${detail.localId}`,
-    initialPrompt: buildChangeRequestReviewPrompt(detail),
+    initialPrompt: buildChangeRequestReviewPrompt(detail, tpls.review),
     initialMode: 'launch'
   })
+}
+
+export async function submitCrInlineComment(): Promise<void> {
+  const detail = read(crDetailAtom)
+  const target = read(crInlineTargetAtom)
+  if (!detail || !target || !target.content.trim() || !detail.latestPatchSetBizId) return
+  const lineNumber = Math.max(1, Number.parseInt(target.lineNumber, 10) || 1)
+  set(crInlineSubmittingAtom, true)
+  try {
+    const res = await plugin.request('codeup.createInlineComment', {
+      repoId: detail.projectId,
+      localId: detail.localId,
+      content: target.content.trim(),
+      patchSetBizId: detail.latestPatchSetBizId,
+      fromPatchSetBizId: detail.basePatchSetBizId ?? detail.latestPatchSetBizId,
+      toPatchSetBizId: detail.latestPatchSetBizId,
+      filePath: target.filePath,
+      lineNumber
+    })
+    set(crInlineSubmittingAtom, false)
+    if (!res.ok) {
+      showFeedback('error', res.error.message)
+      handleUnauthorized(res.error)
+      return
+    }
+    set(crInlineTargetAtom, null)
+    showFeedback('success', `已在 ${target.filePath}:${lineNumber} 发表行内评论`)
+    void openChangeRequestDetail(detail.projectId, detail.localId)
+  } catch (err) {
+    set(crInlineSubmittingAtom, false)
+    showFeedback('error', err instanceof Error ? err.message : '发表行内评论失败。')
+  }
+}
+
+export async function toggleCrCommentResolved(commentBizId: string, resolved: boolean): Promise<void> {
+  const detail = read(crDetailAtom)
+  if (!detail) return
+  try {
+    const res = await plugin.request('codeup.resolveChangeRequestComment', {
+      repoId: detail.projectId,
+      localId: detail.localId,
+      commentBizId,
+      resolved
+    })
+    if (!res.ok) {
+      showFeedback('error', res.error.message)
+      handleUnauthorized(res.error)
+      return
+    }
+    showFeedback('success', resolved ? '已标记为已解决' : '已重新打开评论')
+    void openChangeRequestDetail(detail.projectId, detail.localId)
+  } catch (err) {
+    showFeedback('error', err instanceof Error ? err.message : '更新评论状态失败。')
+  }
+}
+
+export async function closeActiveCr(): Promise<void> {
+  const detail = read(crDetailAtom)
+  if (!detail) return
+  set(crConfirmCloseAtom, false)
+  try {
+    const res = await plugin.request('codeup.closeChangeRequest', {
+      repoId: detail.projectId,
+      localId: detail.localId
+    })
+    if (!res.ok) {
+      showFeedback('error', res.error.message)
+      handleUnauthorized(res.error)
+      return
+    }
+    updateLinkedPrStatus(detail.projectId, detail.localId, 'CLOSED')
+    showFeedback('success', `已关闭 PR #${detail.localId}`)
+    void openChangeRequestDetail(detail.projectId, detail.localId)
+    void loadChangeRequests(read(codeupPageAtom))
+  } catch (err) {
+    showFeedback('error', err instanceof Error ? err.message : '关闭 PR 失败。')
+  }
+}
+
+export async function reopenActiveCr(): Promise<void> {
+  const detail = read(crDetailAtom)
+  if (!detail) return
+  try {
+    const res = await plugin.request('codeup.reopenChangeRequest', {
+      repoId: detail.projectId,
+      localId: detail.localId
+    })
+    if (!res.ok) {
+      showFeedback('error', res.error.message)
+      handleUnauthorized(res.error)
+      return
+    }
+    updateLinkedPrStatus(detail.projectId, detail.localId, 'UNDER_REVIEW')
+    showFeedback('success', `已重新打开 PR #${detail.localId}`)
+    void openChangeRequestDetail(detail.projectId, detail.localId)
+    void loadChangeRequests(read(codeupPageAtom))
+  } catch (err) {
+    showFeedback('error', err instanceof Error ? err.message : '重新打开 PR 失败。')
+  }
+}
+
+export async function loadBranchRunsForCr(branch: string): Promise<void> {
+  if (!branch) return
+  set(crBranchRunsLoadingAtom, true)
+  try {
+    const res = await plugin.request('flow.listBranchRuns', { branch, limit: 3 })
+    if (res.ok) set(crBranchRunsAtom, res.data.items)
+  } catch {
+    // Ignore auxiliary branch CI errors.
+  } finally {
+    set(crBranchRunsLoadingAtom, false)
+  }
+}
+
+export async function exportCrPatchFile(detail: CodeupChangeRequestDetail): Promise<void> {
+  try {
+    const content = buildPrPatchExport(detail)
+    const res = await files.saveAs({
+      suggestedName: `pr-${detail.localId}.patch`,
+      mimeType: 'text/x-diff;charset=utf-8',
+      data: content
+    })
+    if (res.status === 'saved') showFeedback('success', `已导出 pr-${detail.localId}.patch`)
+  } catch (err) {
+    showFeedback('error', err instanceof Error ? err.message : '导出 Patch 失败。')
+  }
+}
+
+export async function loadAgentReviewFromTerminal(): Promise<void> {
+  const agentsMap = read(orcaAgentsByWorkspaceAtom)
+  let terminalId: string | null = null
+  for (const list of Object.values(agentsMap)) {
+    const hit = list.find((a) => a.terminalId)
+    if (hit?.terminalId) {
+      terminalId = hit.terminalId
+      break
+    }
+  }
+  if (!terminalId) {
+    showFeedback('info', '未检测到可读取的 Agent 终端输出。')
+    return
+  }
+  set(crTerminalReviewBusyAtom, true)
+  try {
+    const res = await plugin.request('orca.readTerminalOutput', { terminalId, maxLines: 80 })
+    if (!res.ok) {
+      showFeedback('error', res.error.message)
+      return
+    }
+    const text = res.data.lines.slice(-40).join('\n').trim()
+    if (text) {
+      set(crCommentDraftAtom, `### Agent Review 摘要\n\n\`\`\`text\n${text.slice(0, 6000)}\n\`\`\``)
+      showFeedback('success', '已从终端回填至评论草稿，确认后可发表')
+    } else {
+      showFeedback('info', '终端输出为空。')
+    }
+  } catch (err) {
+    showFeedback('error', err instanceof Error ? err.message : '读取终端输出失败。')
+  } finally {
+    set(crTerminalReviewBusyAtom, false)
+  }
+}
+
+export function addCreateCrReviewer(userId: string): void {
+  if (!userId || userId === '__none__') return
+  const cur = read(createCrReviewerIdsAtom)
+  if (!cur.includes(userId)) set(createCrReviewerIdsAtom, [...cur, userId])
+  set(createCrReviewerIdAtom, userId)
+}
+
+export function removeCreateCrReviewer(userId: string): void {
+  const next = read(createCrReviewerIdsAtom).filter((id) => id !== userId)
+  set(createCrReviewerIdsAtom, next)
+  set(createCrReviewerIdAtom, next[0] ?? '')
+}
+
+export async function runCreateCrPreflight(): Promise<void> {
+  set(createCrPreflightLoadingAtom, true)
+  try {
+    const targetBranch = read(createCrTargetBranchAtom).trim()
+    const res = await plugin.request('codeup.getGitPreflight', {
+      ...(targetBranch ? { targetBranch } : {})
+    })
+    set(createCrPreflightAtom, res)
+  } catch (err) {
+    showFeedback('error', err instanceof Error ? err.message : '本地分支体检失败。')
+  } finally {
+    set(createCrPreflightLoadingAtom, false)
+  }
+}
+
+export async function generateCreateCrDraft(): Promise<void> {
+  const wiCtx = read(createCrWorkitemContextAtom)
+  set(createCrDraftLoadingAtom, true)
+  try {
+    const targetBranch = read(createCrTargetBranchAtom).trim()
+    const res = await plugin.request('codeup.generatePrDraft', {
+      ...(targetBranch ? { targetBranch } : {}),
+      workitemSerial: wiCtx?.serialNumber ?? null,
+      workitemSubject: wiCtx?.subject ?? null
+    })
+    if (!res.ok) {
+      showFeedback('error', res.error.message)
+      return
+    }
+    set(createCrTitleAtom, res.data.title)
+    set(createCrDescAtom, res.data.description)
+    showFeedback('success', '已根据本地 Git 提交生成 PR 草稿')
+  } catch (err) {
+    showFeedback('error', err instanceof Error ? err.message : '生成 PR 草稿失败。')
+  } finally {
+    set(createCrDraftLoadingAtom, false)
+  }
 }
 
 export function launchWorkspaceForCr(mr: CodeupChangeRequest): void {
@@ -770,7 +1038,9 @@ export function clearCreateCrDraft(): void {
   set(createCrTitleAtom, '')
   set(createCrDescAtom, '')
   set(createCrReviewerIdAtom, '')
+  set(createCrReviewerIdsAtom, [])
   set(createCrReviewerFilterAtom, '')
+  set(createCrPreflightAtom, null)
   set(createCrErrorAtom, null)
 }
 
@@ -794,6 +1064,13 @@ export async function submitCreateChangeRequest(): Promise<void> {
   const targetBranch = read(createCrTargetBranchAtom).trim()
   const description = read(createCrDescAtom)
   const reviewerId = read(createCrReviewerIdAtom)
+  const multiReviewers = read(createCrReviewerIdsAtom)
+  const reviewerIds =
+    multiReviewers.length > 0
+      ? multiReviewers
+      : reviewerId && reviewerId !== '__none__'
+        ? [reviewerId]
+        : []
 
   if (!repoId || !title || !sourceBranch || !targetBranch) {
     set(createCrErrorAtom, '请选择代码库、源分支与目标分支，并填写标题。')
@@ -814,7 +1091,7 @@ export async function submitCreateChangeRequest(): Promise<void> {
       sourceBranch,
       targetBranch,
       description,
-      ...(reviewerId && reviewerId !== '__none__' ? { reviewerUserIds: [reviewerId] } : {})
+      ...(reviewerIds.length > 0 ? { reviewerUserIds: reviewerIds } : {})
     })
     if (runId !== codeupRunId) return
     set(createCrSubmittingAtom, false)
@@ -840,6 +1117,8 @@ export async function submitCreateChangeRequest(): Promise<void> {
     set(createCrTitleAtom, '')
     set(createCrDescAtom, '')
     set(createCrReviewerIdAtom, '')
+    set(createCrReviewerIdsAtom, [])
+    set(createCrPreflightAtom, null)
     set(createCrWorkitemContextAtom, null)
     set(createCrPostWorkitemCommentAtom, false)
     set(createCrOpenAtom, false)

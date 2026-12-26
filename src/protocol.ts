@@ -1,7 +1,7 @@
 // Panel <-> worker protocol, shared DTOs, and UI preference definitions.
 // Keep this file free of runtime imports from 'orca' or 'node:*'.
 
-export type PanelModule = 'workitems' | 'pr' | 'pipelines'
+export type PanelModule = 'focus' | 'workitems' | 'pr' | 'pipelines'
 export type WorkitemCategory = 'Req' | 'Task' | 'Bug'
 export type PresetFilter = 'all' | 'assignedToMe' | 'createdByMe'
 export type SortField = 'gmtCreate' | 'name'
@@ -11,6 +11,7 @@ export type CodeupStateFilter = 'all' | 'opened' | 'merged' | 'closed'
 export type CodeupRoleFilter = 'all' | 'authored' | 'reviewing'
 export type CodeupMergeType = 'no-fast-forward' | 'squash' | 'rebase' | 'ff-only'
 export type FlowStatusFilter = 'all' | 'RUNNING' | 'SUCCESS' | 'FAIL'
+export type ToolView = 'diagnostics' | 'report' | 'automations' | 'profiles' | 'batch' | null
 
 export type ColumnKey =
   | 'serialNumber'
@@ -52,6 +53,7 @@ export const DEFAULT_VISIBLE_COLUMNS: ColumnKey[] = [
 ]
 
 export const MODULE_LABELS: Record<PanelModule, string> = {
+  focus: '聚焦',
   workitems: '工作项',
   pr: '代码 PR',
   pipelines: '流水线'
@@ -82,7 +84,20 @@ export const ORCA_AGENT_OPTIONS: readonly { value: string; label: string }[] = [
   { value: 'codebuddy', label: 'CodeBuddy' },
   { value: 'qoder', label: 'Qoder' },
   { value: 'qoder-cn', label: 'Qoder CN' },
-  { value: 'kiro', label: 'Kiro' }
+  { value: 'kiro', label: 'Kiro' },
+  { value: 'pi', label: 'Pi' },
+  { value: 'droid', label: 'Droid' },
+  { value: 'devin', label: 'Devin' },
+  { value: 'grok', label: 'Grok' },
+  { value: 'opencode2', label: 'OpenCode 2' },
+  { value: 'mimo-code', label: 'MiMo Code' },
+  { value: 'omp', label: 'OMP' },
+  { value: 'prime-agent', label: 'Prime Agent' },
+  { value: 'muse', label: 'Muse' },
+  { value: 'zcode', label: 'ZCode' },
+  { value: 'dsh', label: 'DSH' },
+  { value: 'jcode', label: 'JCode' },
+  { value: 'hermes', label: 'Hermes' }
 ]
 
 export type YunxiaoErrorCode =
@@ -145,12 +160,45 @@ export type WorkitemTypeOption = {
   defaultType: boolean
 }
 
+export type PromptTemplates = {
+  workitem: string
+  review: string
+  debug: string
+}
+
+export type YunxiaoProfile = {
+  id: string
+  label: string
+  organizationId: string
+  apiBaseUrl?: string
+  webBaseUrl?: string
+  userName?: string | null
+  updatedAt: number
+}
+
+export type ProjectBinding = {
+  orcaProjectId: string
+  orcaProjectName?: string | null
+  projexProjectId?: string | null
+  codeupRepoId?: string | null
+  flowPipelineId?: string | null
+  defaultAgent?: string | null
+  updatedAt: number
+}
+
 export type OrcaProjectOption = {
   id: string
   name: string
   kind: 'git' | 'folder'
   hostId: string | null
   path: string
+}
+
+export type OrcaWorkspaceAgentStatus = {
+  state: 'working' | 'permission' | 'done' | 'active' | 'inactive'
+  unread: boolean
+  terminalCount: number
+  lastActivityAt: number | null
 }
 
 export type OrcaWorkspaceOption = {
@@ -162,6 +210,31 @@ export type OrcaWorkspaceOption = {
   branch: string | null
   hostId: string | null
   path: string
+  agentStatus?: OrcaWorkspaceAgentStatus | null
+}
+
+export type OrcaAgentRuntime = {
+  terminalId: string | null
+  title: string | null
+  agent: string | null
+  state: 'working' | 'blocked' | 'waiting' | 'done'
+  stateStartedAt: number
+  sessionId?: string | null
+  taskTitle?: string | null
+}
+
+export type OrcaAgentSession = {
+  sessionId: string
+  agent: string
+  title: string
+  workspaceId: string | null
+  hostId: string
+  branch: string | null
+  createdAt: number | null
+  updatedAt: number
+  messageCount: number
+  totalTokens: number
+  running: boolean
 }
 
 export type LinkedWorkspace = {
@@ -197,10 +270,15 @@ export type WorkItemSummary = {
   gmtCreate: number | null
   gmtModified: number | null
   sprintName: string | null
+  sprintId?: string | null
+  spaceId?: string | null
+  parentId?: string | null
+  priority?: string | null
   versions: string[]
   labels: YunxiaoLabel[]
   workitemTypeName: string | null
   categoryId: string | null
+  webUrl?: string | null
 }
 
 export type WorkItemComment = {
@@ -240,6 +318,15 @@ export type CodeupReviewer = {
   name: string
   hasReviewed: boolean
   reviewOpinionStatus: string | null
+}
+
+export type CodeupCheckRun = {
+  id: string
+  name: string
+  status: string
+  conclusion: string | null
+  detailsUrl: string | null
+  summary: string | null
 }
 
 export type CodeupChangeRequest = {
@@ -288,6 +375,9 @@ export type CodeupChangeRequestComment = {
 
 export type CodeupChangeRequestDetail = CodeupChangeRequest & {
   latestPatchSetBizId: string | null
+  basePatchSetBizId?: string | null
+  ciChecks?: CodeupCheckRun[]
+  ciChecksError?: string | null
   diffs: CodeupDiffFile[]
   diffsTruncated: boolean
   diffsError: string | null
@@ -295,11 +385,25 @@ export type CodeupChangeRequestDetail = CodeupChangeRequest & {
   commentsError: string | null
 }
 
+export type CodeupGitPreflight = {
+  isLocal: boolean
+  branch: string | null
+  dirty: boolean
+  dirtyFiles: number
+  hasUpstream: boolean
+  unpushedCount: number
+  behindTargetCount: number | null
+  warnings: string[]
+  error: string | null
+}
+
 // Flow DTOs.
 export type FlowPipeline = {
   id: string
   name: string
   createTime: number | null
+  matched?: boolean
+  repoUrls?: string[]
 }
 
 export type FlowPipelineRunSummary = {
@@ -311,6 +415,9 @@ export type FlowPipelineRunSummary = {
   creator: string | null
   startTime: number | null
   endTime: number | null
+  branch?: string | null
+  commitId?: string | null
+  webUrl?: string | null
 }
 
 export type FlowPipelineJob = {
@@ -339,6 +446,46 @@ export type FlowJobLog = {
   more: boolean
 }
 
+export type DiagnosticCheckItem = {
+  id: string
+  group: 'auth' | 'projex' | 'codeup' | 'flow' | 'orca'
+  name: string
+  status: 'ok' | 'warn' | 'fail'
+  detail: string
+  hint?: string
+}
+
+export type OrcaAutomationSummary = {
+  id: string
+  name: string
+  agent: string
+  prompt: string
+  schedule: string | null
+  timezone: string
+  enabled: boolean
+  lastRunAt: number | null
+  nextRunAt: number | null
+  createdByThisPlugin: boolean
+}
+
+export type ReportData = {
+  days: number
+  generatedAt: number
+  workitems: WorkItemSummary[]
+  pullRequests: CodeupChangeRequest[]
+  pipelineRuns: FlowPipelineRunSummary[]
+  markdown: string
+  warnings: string[]
+}
+
+export type BatchDispatchResultItem = {
+  workitemId: string
+  serialNumber: string
+  ok: boolean
+  workspaceId?: string
+  error?: string
+}
+
 export type PaginationMeta = {
   page: number
   perPage: number
@@ -356,6 +503,14 @@ export type ConnectionStatus = {
   secretsProtection: 'os-keyring' | 'unavailable'
   user: YunxiaoUser | null
   pageSize: number
+  apiBaseUrl?: string
+  webBaseUrl?: string
+  defaultAgent?: string
+  enableNotifications?: boolean
+  autoRefreshOnTrigger?: boolean
+  promptTemplates?: PromptTemplates
+  activeProfileId?: string | null
+  profiles?: YunxiaoProfile[]
 }
 
 export type PanelPreferences = {
@@ -410,13 +565,32 @@ export const DEFAULT_PREFS: PanelPreferences = {
 
 declare module 'orca' {
   // oxlint-disable-next-line typescript/consistent-type-definitions -- declaration merging needs an interface
+  interface PluginPanelEvents {
+    'yunxiao.command': { commandId: string }
+    'yunxiao.agentStatus': {
+      workspaceId: string | null
+      terminalId?: string
+      title?: string
+      state: 'working' | 'blocked' | 'waiting' | 'done'
+      receivedAt: number
+      sessionId?: string
+    }
+    'yunxiao.pipelineDone': {
+      pipelineId: string
+      pipelineName: string
+      runId: string
+      status: string
+    }
+  }
+
+  // oxlint-disable-next-line typescript/consistent-type-definitions -- declaration merging needs an interface
   interface PluginRequests {
     'yunxiao.getStatus': {
       input?: Record<string, never>
       output: ConnectionStatus
     }
     'yunxiao.connect': {
-      input: { organizationId: string; token: string }
+      input: { organizationId: string; token: string; label?: string; apiBaseUrl?: string; webBaseUrl?: string }
       output: YunxiaoResult<{
         user: YunxiaoUser
         projects: YunxiaoProject[]
@@ -466,6 +640,9 @@ declare module 'orca' {
         subject: string
         description?: string
         assignedTo?: string
+        sprint?: string
+        parentId?: string
+        priority?: string
       }
       output: YunxiaoResult<WorkItemSummary>
     }
@@ -474,6 +651,9 @@ declare module 'orca' {
         workitemId: string
         status?: string
         assignedTo?: string
+        subject?: string
+        description?: string
+        sprint?: string
       }
       output: YunxiaoResult<{ updated: true }>
     }
@@ -492,6 +672,7 @@ declare module 'orca' {
         sprintId?: string | null
         statusIds: string[]
         search: string
+        serialNumber?: string
         orderBy: SortField
         sort: SortDirection
         page: number
@@ -507,6 +688,75 @@ declare module 'orca' {
       input: { workitemId: string }
       output: YunxiaoResult<WorkItemDetail>
     }
+    'yunxiao.listChildWorkitems': {
+      input: { projectId: string; parentId: string }
+      output: YunxiaoResult<{ items: WorkItemSummary[] }>
+    }
+    'yunxiao.resolveContext': {
+      input: {
+        branch?: string | null
+        serial?: string | null
+        repoId?: string | null
+        projectId?: string | null
+      }
+      output: YunxiaoResult<{
+        workitem: WorkItemSummary | null
+        pullRequest: CodeupChangeRequest | null
+      }>
+    }
+    'yunxiao.runDiagnostics': {
+      input?: Record<string, never>
+      output: { items: DiagnosticCheckItem[]; checkedAt: number }
+    }
+    'yunxiao.generateReport': {
+      input: {
+        days: number
+        projectId?: string | null
+        repoId?: string | null
+        pipelineIds?: string[]
+      }
+      output: YunxiaoResult<ReportData>
+    }
+    'yunxiao.listProfiles': {
+      input?: Record<string, never>
+      output: { profiles: YunxiaoProfile[]; activeProfileId: string | null }
+    }
+    'yunxiao.saveProfile': {
+      input: {
+        id?: string
+        label: string
+        organizationId: string
+        token?: string
+        apiBaseUrl?: string
+        webBaseUrl?: string
+      }
+      output: YunxiaoResult<{ profiles: YunxiaoProfile[]; activeProfileId: string | null }>
+    }
+    'yunxiao.switchProfile': {
+      input: { profileId: string }
+      output: YunxiaoResult<{
+        organizationId: string
+        user: YunxiaoUser
+        profiles: YunxiaoProfile[]
+        activeProfileId: string
+      }>
+    }
+    'yunxiao.deleteProfile': {
+      input: { profileId: string }
+      output: YunxiaoResult<{ profiles: YunxiaoProfile[]; activeProfileId: string | null }>
+    }
+    'yunxiao.getProjectBindings': {
+      input?: Record<string, never>
+      output: { bindings: Record<string, ProjectBinding> }
+    }
+    'yunxiao.saveProjectBinding': {
+      input: { binding: Omit<ProjectBinding, 'updatedAt'> }
+      output: YunxiaoResult<{ bindings: Record<string, ProjectBinding> }>
+    }
+    'yunxiao.deleteProjectBinding': {
+      input: { orcaProjectId: string }
+      output: YunxiaoResult<{ bindings: Record<string, ProjectBinding> }>
+    }
     'yunxiao.copyText': {
       input: { text: string }
       output: { ok: true } | { ok: false; message: string }
@@ -521,7 +771,7 @@ declare module 'orca' {
       }>
     }
     'codeup.listBranches': {
-      input: { repoId: string }
+      input: { repoId: string; search?: string }
       output: YunxiaoResult<{
         branches: CodeupBranch[]
       }>
@@ -567,6 +817,37 @@ declare module 'orca' {
       }
       output: YunxiaoResult<{ id: string | null }>
     }
+    'codeup.createInlineComment': {
+      input: {
+        repoId: string
+        localId: string
+        content: string
+        patchSetBizId: string
+        fromPatchSetBizId: string
+        toPatchSetBizId: string
+        filePath: string
+        lineNumber: number
+      }
+      output: YunxiaoResult<{ id: string | null }>
+    }
+    'codeup.resolveChangeRequestComment': {
+      input: {
+        repoId: string
+        localId: string
+        commentBizId: string
+        resolved: boolean
+        content?: string
+      }
+      output: YunxiaoResult<{ ok: true }>
+    }
+    'codeup.closeChangeRequest': {
+      input: { repoId: string; localId: string }
+      output: YunxiaoResult<{ ok: true }>
+    }
+    'codeup.reopenChangeRequest': {
+      input: { repoId: string; localId: string }
+      output: YunxiaoResult<{ ok: true }>
+    }
     'codeup.reviewChangeRequest': {
       input: {
         repoId: string
@@ -585,6 +866,20 @@ declare module 'orca' {
         removeSourceBranch?: boolean
       }
       output: YunxiaoResult<CodeupChangeRequest>
+    }
+    'codeup.getGitPreflight': {
+      input?: { workspaceId?: string | null; targetBranch?: string | null }
+      output: CodeupGitPreflight
+    }
+    'codeup.generatePrDraft': {
+      input?: {
+        workspaceId?: string | null
+        targetBranch?: string | null
+        workitemSerial?: string | null
+        workitemSubject?: string | null
+        workitemDescription?: string | null
+      }
+      output: YunxiaoResult<{ title: string; description: string; commits: string[]; diffStat: string }>
     }
     // Flow Pipeline handlers.
     'flow.listPipelines': {
@@ -610,6 +905,16 @@ declare module 'orca' {
         totalPipelines?: number
       }>
     }
+    'flow.listBranchRuns': {
+      input: {
+        branch: string
+        pipelineIds?: string[]
+        limit?: number
+      }
+      output: YunxiaoResult<{
+        items: FlowPipelineRunSummary[]
+      }>
+    }
     'flow.getPipelineRunDetail': {
       input: {
         pipelineId: string
@@ -622,6 +927,7 @@ declare module 'orca' {
         pipelineId: string
         runId: string
         jobId: string
+        full?: boolean
       }
       output: YunxiaoResult<FlowJobLog>
     }
@@ -630,6 +936,7 @@ declare module 'orca' {
         pipelineId: string
         branch?: string
         comment?: string
+        envs?: Record<string, string>
       }
       output: YunxiaoResult<{ runId: string }>
     }
@@ -657,6 +964,8 @@ declare module 'orca' {
         workspaces: OrcaWorkspaceOption[]
         focusedWorkspaceId: string | null
         links: Record<string, LinkedWorkspace[]>
+        agents?: Record<string, OrcaAgentRuntime[]>
+        bindings?: Record<string, ProjectBinding>
       }>
     }
     'orca.createWorkspaceFromWorkitem': {
@@ -679,6 +988,28 @@ declare module 'orca' {
         workspaceId: string
         terminalId: string | null
         link: LinkedWorkspace | null
+        links: Record<string, LinkedWorkspace[]>
+      }>
+    }
+    'orca.batchCreateWorkspaces': {
+      input: {
+        projectId: string
+        hostId?: string | null
+        projectName?: string | null
+        baseBranch?: string
+        agent?: string
+        skipSetup?: boolean
+        concurrency?: number
+        items: {
+          workitemId: string
+          serialNumber: string
+          subject: string
+          branchName: string
+          prompt?: string
+        }[]
+      }
+      output: YunxiaoResult<{
+        results: BatchDispatchResultItem[]
         links: Record<string, LinkedWorkspace[]>
       }>
     }
@@ -725,6 +1056,52 @@ declare module 'orca' {
       output: YunxiaoResult<{
         opened: true
       }>
+    }
+    'orca.openFile': {
+      input: {
+        workspaceId: string
+        path: string
+      }
+      output: YunxiaoResult<{ opened: true }>
+    }
+    'orca.focusTerminal': {
+      input: {
+        terminalId: string
+      }
+      output: YunxiaoResult<{ focused: boolean }>
+    }
+    'orca.listAgentSessions': {
+      input?: { workspaceId?: string; limit?: number }
+      output: YunxiaoResult<{ sessions: OrcaAgentSession[] }>
+    }
+    'orca.resumeAgentSession': {
+      input: { workspaceId: string; agent: string; sessionId: string }
+      output: YunxiaoResult<{ terminalId: string; started: boolean }>
+    }
+    'orca.readTerminalOutput': {
+      input: { terminalId: string; maxLines?: number }
+      output: YunxiaoResult<{ lines: string[]; truncated: boolean }>
+    }
+    'orca.listAutomations': {
+      input?: Record<string, never>
+      output: YunxiaoResult<{ automations: OrcaAutomationSummary[] }>
+    }
+    'orca.createAutomation': {
+      input: {
+        name: string
+        agent: string
+        prompt: string
+        schedule: string
+        projectId?: string
+        hostId?: string
+        workspaceId?: string
+        creationKey?: string
+      }
+      output: YunxiaoResult<{ automationId: string }>
+    }
+    'orca.deleteAutomation': {
+      input: { automationId: string }
+      output: YunxiaoResult<{ deleted: boolean; reason?: string }>
     }
   }
 }

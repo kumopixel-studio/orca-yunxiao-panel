@@ -2,7 +2,9 @@
 // No runtime imports from 'orca' or 'node:*'.
 
 import type {
+  CodeupChangeRequest,
   CodeupChangeRequestDetail,
+  FlowPipelineRunSummary,
   WorkItemDetail,
   WorkItemSummary,
   YunxiaoStatusOption
@@ -10,6 +12,151 @@ import type {
 
 const MAX_PROMPT_CHARS = 16000
 const MAX_PROMPT_COMMENTS = 10
+const DEFAULT_WEB_BASE_URL = 'https://devops.aliyun.com'
+
+export function stripAnsi(text: string): string {
+  if (!text) return ''
+  return text
+    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '')
+    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '')
+    .replace(/\u001b[@-Z\\-_]/g, '')
+}
+
+export function isStrictSerialNumber(text: string | null | undefined): boolean {
+  if (typeof text !== 'string') return false
+  return /^[A-Za-z][A-Za-z0-9]{1,15}-\d{1,6}$/.test(text.trim())
+}
+
+export function parseEnvLines(raw: string): Record<string, string> {
+  const result: Record<string, string> = {}
+  if (!raw || !raw.trim()) return result
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    const eq = trimmed.indexOf('=')
+    if (eq <= 0) continue
+    const key = trimmed.slice(0, eq).trim()
+    const val = trimmed.slice(eq + 1).trim()
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+      result[key] = val
+    }
+  }
+  return result
+}
+
+export function renderPromptTemplate(
+  template: string | undefined | null,
+  vars: Record<string, string>,
+  fallback: string
+): string {
+  const tpl = typeof template === 'string' ? template.trim() : ''
+  if (!tpl) return fallback
+  const rendered = tpl.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_match, key: string) => {
+    return Object.prototype.hasOwnProperty.call(vars, key) ? vars[key] : ''
+  })
+  const trimmed = rendered.trim()
+  if (!trimmed) return fallback
+  return trimmed.length <= MAX_PROMPT_CHARS ? trimmed : capPrompt(trimmed, '')
+}
+
+function normalizeWebBase(webBaseUrl?: string | null): string {
+  const safe = isSafeExternalUrl(webBaseUrl)
+  return (safe ?? DEFAULT_WEB_BASE_URL).replace(/\/+$/, '')
+}
+
+export function buildWorkitemWebUrl(
+  webBaseUrl: string | null | undefined,
+  orgId: string | null | undefined,
+  workitemId: string | null | undefined
+): string | null {
+  if (!workitemId?.trim()) return null
+  const base = normalizeWebBase(webBaseUrl)
+  const enc = encodeURIComponent
+  const path = orgId?.trim()
+    ? `${base}/projex/organization/${enc(orgId.trim())}/workitem/${enc(workitemId.trim())}`
+    : `${base}/projex/workitem/${enc(workitemId.trim())}`
+  return isSafeExternalUrl(path)
+}
+
+export function buildPipelineRunWebUrl(
+  webBaseUrl: string | null | undefined,
+  _orgId: string | null | undefined,
+  pipelineId: string | null | undefined,
+  runId: string | null | undefined
+): string | null {
+  if (!pipelineId?.trim() || !runId?.trim()) return null
+  const base = normalizeWebBase(webBaseUrl)
+  const enc = encodeURIComponent
+  return isSafeExternalUrl(`${base}/flow/pipelines/${enc(pipelineId.trim())}/${enc(runId.trim())}`)
+}
+
+export function buildPrPatchExport(detail: CodeupChangeRequestDetail): string {
+  const lines: string[] = [
+    `# PR #${detail.localId}: ${detail.title}`,
+    `# Branch: ${detail.sourceBranch} -> ${detail.targetBranch}`,
+    `# Author: ${detail.authorName}`,
+    ''
+  ]
+  for (const file of detail.diffs) {
+    lines.push(`diff --git a/${file.oldPath || file.newPath} b/${file.newPath || file.oldPath}`)
+    if (file.diff) lines.push(file.diff)
+    lines.push('')
+  }
+  return lines.join('\n')
+}
+
+export function buildDailyWeeklyReportMarkdown(input: {
+  days: number
+  userName?: string | null
+  workitems: readonly WorkItemSummary[]
+  pullRequests: readonly CodeupChangeRequest[]
+  pipelineRuns: readonly FlowPipelineRunSummary[]
+}): string {
+  const periodLabel = input.days <= 1 ? '研发日报' : `研发周报（近 ${input.days} 天）`
+  const dateStr = new Date().toISOString().slice(0, 10)
+  const headerName = input.userName ? ` · ${input.userName}` : ''
+  const lines: string[] = [`# ${periodLabel}${headerName}（${dateStr}）`, '']
+
+  lines.push(`## 工作项进展（${input.workitems.length}）`)
+  if (input.workitems.length === 0) {
+    lines.push('- 暂无近期更新的工作项')
+  } else {
+    for (const wi of input.workitems.slice(0, 30)) {
+      lines.push(`- [${wi.statusName}] \`${wi.serialNumber}\` ${wi.subject}`)
+    }
+  }
+  lines.push('')
+
+  lines.push(`## 代码合并请求（${input.pullRequests.length}）`)
+  if (input.pullRequests.length === 0) {
+    lines.push('- 暂无近期 PR 记录')
+  } else {
+    for (const pr of input.pullRequests.slice(0, 30)) {
+      lines.push(
+        `- [${pr.status}] PR #${pr.localId} ${pr.title} (\`${pr.sourceBranch}\` → \`${pr.targetBranch}\`)`
+      )
+    }
+  }
+  lines.push('')
+
+  const failedRuns = input.pipelineRuns.filter((r) => /FAIL|CANCELED|STOPPED/i.test(r.status))
+  const successRuns = input.pipelineRuns.filter((r) => /^SUCCESS$/i.test(r.status))
+  lines.push(`## 流水线运行（共 ${input.pipelineRuns.length} 次：成功 ${successRuns.length} / 失败 ${failedRuns.length}）`)
+  if (failedRuns.length > 0) {
+    for (const r of failedRuns.slice(0, 10)) {
+      lines.push(`- [需关注 · ${r.status}] ${r.pipelineName || r.pipelineId} #${r.runId}`)
+    }
+  } else if (input.pipelineRuns.length === 0) {
+    lines.push('- 暂无近期流水线运行')
+  } else {
+    lines.push('- 所有近期构建均已通过')
+  }
+  lines.push('')
+
+  lines.push('## 下一步计划 / 风险')
+  lines.push('- ')
+  return lines.join('\n')
+}
 
 export type WorkspaceComposerMode = 'create' | 'launch' | 'link'
 
@@ -167,7 +314,8 @@ function isDetail(item: WorkItemSummary | WorkItemDetail): item is WorkItemDetai
 
 function capPrompt(full: string, closing: string): string {
   if (full.length <= MAX_PROMPT_CHARS) return full
-  const suffix = `\n\n> 内容过长，已截断。\n\n${closing}`
+  const tail = closing ? `\n\n${closing}` : ''
+  const suffix = `\n\n> 内容过长，已截断。${tail}`
   const budget = Math.max(0, MAX_PROMPT_CHARS - suffix.length)
   return `${full.slice(0, budget).trimEnd()}${suffix}`
 }
@@ -189,7 +337,10 @@ export function suggestBranchName(
   return `${prefix}/${slug}`.slice(0, 80)
 }
 
-export function buildWorkitemPrompt(item: WorkItemSummary | WorkItemDetail): string {
+export function buildWorkitemPrompt(
+  item: WorkItemSummary | WorkItemDetail,
+  template?: string
+): string {
   const lines: string[] = []
   lines.push(`# ${item.serialNumber} ${item.subject}`)
   lines.push('')
@@ -207,31 +358,48 @@ export function buildWorkitemPrompt(item: WorkItemSummary | WorkItemDetail): str
     lines.push('')
   }
 
+  let descText = ''
+  let commentsText = ''
   if (isDetail(item)) {
-    const desc = item.description.trim()
-    if (desc) {
+    descText = item.description.trim()
+    if (descText) {
       lines.push('## 描述')
-      lines.push(desc)
+      lines.push(descText)
       lines.push('')
     }
 
     const validComments = item.comments.filter((c) => c.content.trim().length > 0)
     if (validComments.length > 0) {
       const latest = validComments.slice(-MAX_PROMPT_COMMENTS)
+      const commentLines = latest.map((comment) => `- **${comment.authorName}**：${comment.content.trim()}`)
+      commentsText = commentLines.join('\n')
       lines.push('## 评论')
-      for (const comment of latest) {
-        lines.push(`- **${comment.authorName}**：${comment.content.trim()}`)
-      }
+      lines.push(...commentLines)
       lines.push('')
     }
   }
 
   const closing = '请根据以上云效工作项信息完成分析与实现，并在修改后运行相关测试或检查确认结果。'
   lines.push(closing)
-  return capPrompt(lines.join('\n'), closing)
+  const fallback = capPrompt(lines.join('\n'), closing)
+  return renderPromptTemplate(
+    template,
+    {
+      serial: item.serialNumber,
+      subject: item.subject,
+      status: item.statusName,
+      branch: suggestBranchName(item),
+      description: descText,
+      comments: commentsText
+    },
+    fallback
+  )
 }
 
-export function buildChangeRequestReviewPrompt(detail: CodeupChangeRequestDetail): string {
+export function buildChangeRequestReviewPrompt(
+  detail: CodeupChangeRequestDetail,
+  template?: string
+): string {
   const lines: string[] = []
   lines.push(`# Code Review: PR #${detail.localId} ${detail.title}`)
   lines.push('')
@@ -242,12 +410,14 @@ export function buildChangeRequestReviewPrompt(detail: CodeupChangeRequestDetail
   if (detail.conflictCheckStatus) lines.push(`- 冲突状态：${detail.conflictCheckStatus}`)
   lines.push('')
 
-  if (detail.description.trim()) {
+  const descText = detail.description.trim()
+  if (descText) {
     lines.push('## PR 描述')
-    lines.push(detail.description.trim())
+    lines.push(descText)
     lines.push('')
   }
 
+  const diffChunks: string[] = []
   if (detail.diffs.length > 0) {
     lines.push(`## 变更文件（共 ${detail.diffs.length} 个${detail.diffsTruncated ? '，已截断' : ''}）`)
     for (const file of detail.diffs.slice(0, 20)) {
@@ -258,30 +428,48 @@ export function buildChangeRequestReviewPrompt(detail: CodeupChangeRequestDetail
           : file.renamedFile
             ? '[重命名]'
             : '[修改]'
-      lines.push(`### ${tag} ${file.newPath || file.oldPath}`)
+      const header = `### ${tag} ${file.newPath || file.oldPath}`
+      lines.push(header)
+      diffChunks.push(header)
       if (file.diff.trim()) {
+        const snippet = `\`\`\`diff\n${file.diff.slice(0, 1500)}\n\`\`\``
         lines.push('```diff')
         lines.push(file.diff.slice(0, 1500))
         lines.push('```')
+        diffChunks.push(snippet)
       }
       lines.push('')
     }
   }
 
   const validComments = detail.comments.filter((c) => c.content.trim().length > 0)
-  if (validComments.length > 0) {
+  const commentLines = validComments.slice(-MAX_PROMPT_COMMENTS).map((c) => {
+    const loc = c.filePath ? ` (${c.filePath}${c.lineNumber ? `:${c.lineNumber}` : ''})` : ''
+    return `- **${c.authorName}**${loc}：${c.content.trim()}`
+  })
+  if (commentLines.length > 0) {
     lines.push('## 已有评审评论')
-    for (const c of validComments.slice(-MAX_PROMPT_COMMENTS)) {
-      const loc = c.filePath ? ` (${c.filePath}${c.lineNumber ? `:${c.lineNumber}` : ''})` : ''
-      lines.push(`- **${c.authorName}**${loc}：${c.content.trim()}`)
-    }
+    lines.push(...commentLines)
     lines.push('')
   }
 
   const closing =
     '请对以上云效合并请求进行代码评审：重点检查逻辑缺陷、边界条件、安全与性能隐患、测试覆盖和可维护性，并按优先级给出具体的修改建议。'
   lines.push(closing)
-  return capPrompt(lines.join('\n'), closing)
+  const fallback = capPrompt(lines.join('\n'), closing)
+  return renderPromptTemplate(
+    template,
+    {
+      prId: detail.localId,
+      prTitle: detail.title,
+      branch: `${detail.sourceBranch} -> ${detail.targetBranch}`,
+      status: detail.status,
+      description: descText,
+      diff: diffChunks.join('\n'),
+      comments: commentLines.join('\n')
+    },
+    fallback
+  )
 }
 
 export function buildPipelineDebugPrompt(input: {
@@ -291,6 +479,7 @@ export function buildPipelineDebugPrompt(input: {
   jobName: string
   branch?: string | null
   log: string
+  template?: string
 }): string {
   const lines: string[] = []
   lines.push(`# 排查云效流水线失败：${input.pipelineName} (#${input.runId})`)
@@ -300,10 +489,9 @@ export function buildPipelineDebugPrompt(input: {
   if (input.branch) lines.push(`- 分支：\`${input.branch}\``)
   lines.push('')
 
-  const trimmedLog = input.log.trim()
-  if (trimmedLog) {
-    // Keep the tail of the log where failure tracebacks live.
-    const tail = trimmedLog.length > 12000 ? trimmedLog.slice(-12000) : trimmedLog
+  const cleanedLog = stripAnsi(input.log).trim()
+  const tail = cleanedLog.length > 12000 ? cleanedLog.slice(-12000) : cleanedLog
+  if (tail) {
     lines.push('## 失败日志（尾部）')
     lines.push('```text')
     lines.push(tail)
@@ -314,5 +502,17 @@ export function buildPipelineDebugPrompt(input: {
   const closing =
     '请分析以上云效流水线失败日志，定位根因，检查当前工作区中的相关代码并给出修复方案（如需修改代码，请同时运行对应测试验证）。'
   lines.push(closing)
-  return capPrompt(lines.join('\n'), closing)
+  const fallback = capPrompt(lines.join('\n'), closing)
+  return renderPromptTemplate(
+    input.template,
+    {
+      pipelineName: input.pipelineName,
+      runId: input.runId,
+      stageName: input.stageName,
+      jobName: input.jobName,
+      branch: input.branch ?? '',
+      log: tail
+    },
+    fallback
+  )
 }

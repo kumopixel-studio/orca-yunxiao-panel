@@ -5,6 +5,7 @@ import type {
   CodeupChangeRequest,
   CodeupChangeRequestComment,
   CodeupChangeRequestDetail,
+  CodeupCheckRun,
   CodeupDiffFile,
   CodeupMergeType,
   CodeupRepo,
@@ -200,6 +201,41 @@ function normalizeDiffs(body: unknown): { diffs: CodeupDiffFile[]; diffsTruncate
   return { diffs, diffsTruncated }
 }
 
+function normalizeCheckRuns(body: unknown): CodeupCheckRun[] {
+  const runs: CodeupCheckRun[] = []
+  const seen = new Set<string>()
+  const pushItem = (raw: unknown, idx: number) => {
+    const o = asRecord(raw)
+    if (!o) return
+    const id = asString(o.id) ?? asString(o.checkRunId) ?? `check-${idx}`
+    if (seen.has(id)) return
+    seen.add(id)
+    const name = asString(o.name) ?? asString(o.title) ?? asString(o.context) ?? id
+    const status = asString(o.status) ?? 'UNKNOWN'
+    const conclusion = asString(o.conclusion)
+    const detailsUrl = asString(o.detailsUrl) ?? asString(o.targetUrl) ?? asString(o.url)
+    const output = asRecord(o.output)
+    const summary = asString(o.summary) ?? (output ? asString(output.summary) : null)
+    runs.push({ id, name, status, conclusion, detailsUrl, summary })
+  }
+
+  const top = asRecord(body)
+  const suites = top && Array.isArray(top.checkSuites) ? top.checkSuites : null
+  if (suites) {
+    let idx = 0
+    for (const suite of suites) {
+      const sObj = asRecord(suite)
+      const list = sObj && Array.isArray(sObj.checkRuns) ? sObj.checkRuns : []
+      for (const r of list) pushItem(r, ++idx)
+    }
+    if (runs.length > 0) return runs
+  }
+  const directList =
+    top && Array.isArray(top.checkRuns) ? top.checkRuns : extractArray(body)
+  directList.forEach((entry, i) => pushItem(entry, i + 1))
+  return runs
+}
+
 function mapCodeupForbidden(err: unknown, actionHint: string): never {
   if (err instanceof YunxiaoApiError && err.code === 'forbidden') {
     throw new YunxiaoApiError(
@@ -266,17 +302,41 @@ export function createCodeupClient(options: YunxiaoClientOptions = {}) {
       orgId: string,
       token: string,
       repoId: string,
-      signal?: AbortSignal
+      signal?: AbortSignal,
+      search?: string
     ): Promise<CodeupBranch[]> {
       try {
-        const qs = buildQueryString({ page: 1, perPage: 100, sort: 'updated_desc' })
-        const { body } = await requestJson(
-          `/oapi/v1/codeup/organizations/${enc(orgId)}/repositories/${enc(repoId)}/branches${qs}`,
-          { method: 'GET', token, signal }
-        )
-        const branches = extractArray(body)
-          .map(normalizeBranch)
-          .filter((b): b is CodeupBranch => b !== null)
+        const branches: CodeupBranch[] = []
+        const seen = new Set<string>()
+        const perPage = 100
+        const maxPages = 3
+        for (let page = 1; page <= maxPages; page += 1) {
+          const qs = buildQueryString({
+            page,
+            perPage,
+            sort: 'updated_desc',
+            search: search?.trim() || undefined
+          })
+          const { body, headers } = await requestJson(
+            `/oapi/v1/codeup/organizations/${enc(orgId)}/repositories/${enc(repoId)}/branches${qs}`,
+            { method: 'GET', token, signal }
+          )
+          const rawList = extractArray(body)
+          for (const entry of rawList) {
+            const b = normalizeBranch(entry)
+            if (b && !seen.has(b.name)) {
+              seen.add(b.name)
+              branches.push(b)
+            }
+          }
+          const total = parseIntHeader(headers, 'x-total')
+          const totalPages = parseIntHeader(headers, 'x-total-pages')
+          const nextPage = parseIntHeader(headers, 'x-next-page')
+          if (rawList.length === 0 || rawList.length < perPage) break
+          if (totalPages !== null && page >= totalPages) break
+          if (total !== null && page * perPage >= total) break
+          if (nextPage !== null && nextPage <= page) break
+        }
         branches.sort((a, b) => Number(b.defaultBranch) - Number(a.defaultBranch))
         return branches
       } catch (err) {
@@ -355,21 +415,53 @@ export function createCodeupClient(options: YunxiaoClientOptions = {}) {
         .then(({ body }) => {
           const list = extractArray(body)
           let latestId: string | null = null
+          let baseId: string | null = null
+          let sourceCommitId: string | null = null
+          let targetCommitId: string | null = null
           let maxVer = -1
+          let minVer = Number.POSITIVE_INFINITY
           for (const entry of list) {
             const p = asRecord(entry)
             if (!p) continue
             const bizId = asString(p.patchSetBizId)
             if (!bizId) continue
             const ver = typeof p.versionNo === 'number' && Number.isFinite(p.versionNo) ? p.versionNo : 0
+            const rType = (asString(p.relatedMergeItemType) ?? '').toUpperCase()
+            if (rType === 'MERGE_TARGET' || (!baseId && ver <= minVer)) {
+              minVer = ver
+              baseId = bizId
+              targetCommitId = asString(p.commitId) ?? targetCommitId
+            }
             if (ver >= maxVer) {
               maxVer = ver
               latestId = bizId
+              sourceCommitId = asString(p.commitId) ?? sourceCommitId
             }
           }
-          return latestId
+          return {
+            latestPatchSetBizId: latestId,
+            basePatchSetBizId: baseId ?? latestId,
+            sourceCommitId,
+            targetCommitId
+          }
         })
-        .catch(() => null)
+        .catch(() => ({
+          latestPatchSetBizId: null,
+          basePatchSetBizId: null,
+          sourceCommitId: null,
+          targetCommitId: null
+        }))
+
+      const ciChecksPromise = requestJson(`${basePath}/ciCheckList`, {
+        method: 'GET',
+        token,
+        signal
+      })
+        .then(({ body }) => ({ ciChecks: normalizeCheckRuns(body), ciChecksError: null as string | null }))
+        .catch((err) => {
+          if (err instanceof YunxiaoApiError && err.code === 'unauthorized') throw err
+          return { ciChecks: [] as CodeupCheckRun[], ciChecksError: null as string | null }
+        })
 
       const commentsPromise = (async (): Promise<{
         comments: CodeupChangeRequestComment[]
@@ -380,13 +472,13 @@ export function createCodeupClient(options: YunxiaoClientOptions = {}) {
             requestJson(`${basePath}/comments/list`, {
               method: 'POST',
               token,
-              body: { patchSetBizIds: [], commentType: 'GLOBAL_COMMENT', state: 'OPENED', resolved: false },
+              body: { patchSetBizIds: [], commentType: 'GLOBAL_COMMENT', state: 'OPENED' },
               signal
             }),
             requestJson(`${basePath}/comments/list`, {
               method: 'POST',
               token,
-              body: { patchSetBizIds: [], commentType: 'INLINE_COMMENT', state: 'OPENED', resolved: false },
+              body: { patchSetBizIds: [], commentType: 'INLINE_COMMENT', state: 'OPENED' },
               signal
             })
           ])
@@ -412,10 +504,11 @@ export function createCodeupClient(options: YunxiaoClientOptions = {}) {
         }
       })()
 
-      const [detailRes, latestPatchSetBizId, commentsRes] = await Promise.all([
+      const [detailRes, patchMeta, commentsRes, ciRes] = await Promise.all([
         detailPromise,
         patchSetsPromise,
-        commentsPromise
+        commentsPromise,
+        ciChecksPromise
       ])
 
       const mr = normalizeChangeRequest(detailRes.body)
@@ -423,24 +516,42 @@ export function createCodeupClient(options: YunxiaoClientOptions = {}) {
         throw new YunxiaoApiError('api_error', '云效返回的合并请求详情格式异常', { retryable: false })
       }
 
+      const detailObj = asRecord(detailRes.body)
+      const mrTargetCommit =
+        (detailObj ? asString(detailObj.targetCommitId) : null) ??
+        patchMeta.targetCommitId ??
+        null
+      const mrSourceCommit =
+        (detailObj ? asString(detailObj.sourceCommitId) : null) ??
+        patchMeta.sourceCommitId ??
+        null
+      const isClosedOrMerged =
+        mr.status.toUpperCase() === 'MERGED' || mr.status.toUpperCase() === 'CLOSED'
+
       let diffs: CodeupDiffFile[] = []
       let diffsTruncated = false
       let diffsError: string | null = null
-      if (mr.targetBranch && mr.sourceBranch) {
+      const comparePath = `/oapi/v1/codeup/organizations/${enc(orgId)}/repositories/${enc(repoId)}/compares`
+
+      const tryCommitCompare = async (): Promise<boolean> => {
+        if (!mrTargetCommit || !mrSourceCommit || mrTargetCommit === mrSourceCommit) return false
+        const qs = buildQueryString({
+          from: mrTargetCommit,
+          to: mrSourceCommit,
+          sourceType: 'commit',
+          targetType: 'commit'
+        })
+        const compareRes = await requestJson(`${comparePath}${qs}`, { method: 'GET', token, signal })
+        const normalized = normalizeDiffs(compareRes.body)
+        diffs = normalized.diffs
+        diffsTruncated = normalized.diffsTruncated
+        diffsError = null
+        return true
+      }
+
+      if (isClosedOrMerged && mrTargetCommit && mrSourceCommit && mrTargetCommit !== mrSourceCommit) {
         try {
-          const qs = buildQueryString({
-            from: mr.targetBranch,
-            to: mr.sourceBranch,
-            sourceType: 'branch',
-            targetType: 'branch'
-          })
-          const compareRes = await requestJson(
-            `/oapi/v1/codeup/organizations/${enc(orgId)}/repositories/${enc(repoId)}/compares${qs}`,
-            { method: 'GET', token, signal }
-          )
-          const normalized = normalizeDiffs(compareRes.body)
-          diffs = normalized.diffs
-          diffsTruncated = normalized.diffsTruncated
+          await tryCommitCompare()
         } catch (err) {
           if (err instanceof YunxiaoApiError && err.code === 'unauthorized') throw err
           diffsError =
@@ -448,11 +559,45 @@ export function createCodeupClient(options: YunxiaoClientOptions = {}) {
               ? sanitizeText(err.message, token)
               : sanitizeText(err instanceof Error ? err.message : '加载代码 Diff 失败', token)
         }
+      } else if (mr.targetBranch && mr.sourceBranch) {
+        try {
+          const qs = buildQueryString({
+            from: mr.targetBranch,
+            to: mr.sourceBranch,
+            sourceType: 'branch',
+            targetType: 'branch'
+          })
+          const compareRes = await requestJson(`${comparePath}${qs}`, {
+            method: 'GET',
+            token,
+            signal
+          })
+          const normalized = normalizeDiffs(compareRes.body)
+          diffs = normalized.diffs
+          diffsTruncated = normalized.diffsTruncated
+        } catch (err) {
+          if (err instanceof YunxiaoApiError && err.code === 'unauthorized') throw err
+          let recovered = false
+          try {
+            recovered = await tryCommitCompare()
+          } catch {
+            recovered = false
+          }
+          if (!recovered) {
+            diffsError =
+              err instanceof YunxiaoApiError
+                ? sanitizeText(err.message, token)
+                : sanitizeText(err instanceof Error ? err.message : '加载代码 Diff 失败', token)
+          }
+        }
       }
 
       return {
         ...mr,
-        latestPatchSetBizId,
+        latestPatchSetBizId: patchMeta.latestPatchSetBizId,
+        basePatchSetBizId: patchMeta.basePatchSetBizId,
+        ciChecks: ciRes.ciChecks,
+        ciChecksError: ciRes.ciChecksError,
         diffs,
         diffsTruncated,
         diffsError,
@@ -535,6 +680,110 @@ export function createCodeupClient(options: YunxiaoClientOptions = {}) {
         return { id: asString(obj?.comment_biz_id) ?? asString(obj?.id) }
       } catch (err) {
         mapCodeupForbidden(err, '发表合并请求评论（需要合并请求读写权限）')
+      }
+    },
+
+    async createInlineComment(
+      orgId: string,
+      token: string,
+      params: {
+        repoId: string
+        localId: string
+        content: string
+        patchSetBizId: string
+        fromPatchSetBizId: string
+        toPatchSetBizId: string
+        filePath: string
+        lineNumber: number
+        signal?: AbortSignal
+      }
+    ): Promise<{ id: string | null }> {
+      try {
+        const normalizedPath = params.filePath.startsWith('/') ? params.filePath : `/${params.filePath}`
+        const { body } = await requestJson(
+          `/oapi/v1/codeup/organizations/${enc(orgId)}/repositories/${enc(params.repoId)}/changeRequests/${enc(params.localId)}/comments`,
+          {
+            method: 'POST',
+            token,
+            body: {
+              comment_type: 'INLINE_COMMENT',
+              content: params.content,
+              file_path: normalizedPath,
+              line_number: Math.max(1, Math.round(params.lineNumber)),
+              patchset_biz_id: params.patchSetBizId,
+              from_patchset_biz_id: params.fromPatchSetBizId,
+              to_patchset_biz_id: params.toPatchSetBizId,
+              draft: false,
+              resolved: false
+            },
+            signal: params.signal
+          }
+        )
+        const obj = asRecord(body)
+        return { id: asString(obj?.comment_biz_id) ?? asString(obj?.id) }
+      } catch (err) {
+        mapCodeupForbidden(err, '发表行内评论（需要合并请求读写权限）')
+      }
+    },
+
+    async updateCommentResolution(
+      orgId: string,
+      token: string,
+      params: {
+        repoId: string
+        localId: string
+        commentBizId: string
+        resolved: boolean
+        content?: string
+        signal?: AbortSignal
+      }
+    ): Promise<{ ok: true }> {
+      try {
+        const payload: Record<string, unknown> = { resolved: params.resolved }
+        if (params.content?.trim()) payload.content = params.content.trim()
+        await requestJson(
+          `/oapi/v1/codeup/organizations/${enc(orgId)}/repositories/${enc(params.repoId)}/changeRequests/${enc(params.localId)}/comments/${enc(params.commentBizId)}`,
+          { method: 'PUT', token, body: payload, signal: params.signal }
+        )
+        return { ok: true }
+      } catch (err) {
+        mapCodeupForbidden(err, '更新评论解决状态（需要合并请求读写权限）')
+      }
+    },
+
+    async closeChangeRequest(
+      orgId: string,
+      token: string,
+      repoId: string,
+      localId: string,
+      signal?: AbortSignal
+    ): Promise<{ ok: true }> {
+      try {
+        await requestJson(
+          `/oapi/v1/codeup/organizations/${enc(orgId)}/repositories/${enc(repoId)}/changeRequests/${enc(localId)}/close`,
+          { method: 'POST', token, signal }
+        )
+        return { ok: true }
+      } catch (err) {
+        mapCodeupForbidden(err, '关闭合并请求（需要合并请求读写权限）')
+      }
+    },
+
+    async reopenChangeRequest(
+      orgId: string,
+      token: string,
+      repoId: string,
+      localId: string,
+      signal?: AbortSignal
+    ): Promise<{ ok: true }> {
+      try {
+        await requestJson(
+          `/oapi/v1/codeup/organizations/${enc(orgId)}/repositories/${enc(repoId)}/changeRequests/${enc(localId)}/reopen`,
+          { method: 'POST', token, signal }
+        )
+        return { ok: true }
+      } catch (err) {
+        mapCodeupForbidden(err, '重新打开合并请求（需要合并请求读写权限）')
       }
     },
 

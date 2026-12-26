@@ -366,6 +366,7 @@ export default defineCheck({
     }
   },
   'connected-list': baseConnectedHost('list'),
+  'focus-inbox': baseConnectedHost('list', false, 'focus'),
   'linked-workspace': baseConnectedHost('list', true),
   'connected-table': baseConnectedHost('table'),
   'connected-grouped': baseConnectedHost('grouped'),

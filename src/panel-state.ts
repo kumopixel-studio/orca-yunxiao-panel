@@ -1,21 +1,12 @@
 // Panel state (atoms), persistence, async actions, and pure display helpers.
 
-import { atom, plugin, read, set, settings, update, type PanelContext, type Tone } from 'orca'
+import { atom, plugin, read, set, settings, type PanelContext } from 'orca'
 import {
-  ALL_COLUMNS,
-  DEFAULT_PREFS,
-  DEFAULT_VISIBLE_COLUMNS,
-  type CodeupRoleFilter,
-  type CodeupStateFilter,
-  type ColumnKey,
-  type FlowStatusFilter,
-  type LinkedPullRequest,
+  type CodeupChangeRequest,
   type LinkedWorkspace,
-  type OrcaProjectOption,
-  type OrcaWorkspaceOption,
+  type OrcaAgentSession,
   type PaginationMeta,
   type PanelModule,
-  type PanelPreferences,
   type PresetFilter,
   type SortDirection,
   type SortField,
@@ -32,6 +23,53 @@ import {
   type YunxiaoUser
 } from './protocol'
 import {
+  activeProfileIdAtom,
+  activeToolViewAtom,
+  apiBaseUrlAtom,
+  autoRefreshOnTriggerAtom,
+  bootingAtom,
+  configuredAtom,
+  connectErrorAtom,
+  connectingAtom,
+  copyFeedbackAtom,
+  currentUserAtom,
+  defaultAgentAtom,
+  dismissFeedback,
+  EMPTY_PAGINATION,
+  enableNotificationsAtom,
+  focusedWorkspaceIdAtom,
+  formatDateTime,
+  getPrefs,
+  getStatusTone,
+  handleUnauthorized,
+  needsReauthAtom,
+  normalizePrefs,
+  normalizePrLinks,
+  orcaAgentsByWorkspaceAtom,
+  orcaProjectsAtom,
+  orcaStateErrorAtom,
+  orcaStateLoadingAtom,
+  orcaWorkspacesAtom,
+  orgIdInputAtom,
+  pageSizeAtom,
+  patchPrefs,
+  prefsAtom,
+  prLinksAtom,
+  profilesAtom,
+  projectBindingsAtom,
+  promptTemplatesAtom,
+  recordWorkitemPrLink,
+  resetCoreTimers,
+  secretsProtectionAtom,
+  showFeedback,
+  tokenInputAtom,
+  updateLinkedPrStatus,
+  webBaseUrlAtom,
+  workspaceLinksAtom,
+  copyTextWithFeedback,
+  type CopyFeedback
+} from './state/core'
+import {
   buildWorkitemPrompt,
   findInProgressStatus,
   suggestBranchName,
@@ -39,42 +77,52 @@ import {
   type WorkspaceComposerTarget
 } from './task-actions'
 
-const VALID_MODULES = new Set<string>(['workitems', 'pr', 'pipelines'])
-const VALID_COLUMN_KEYS = new Set<string>(ALL_COLUMNS.map((c) => c.key))
-const VALID_CATEGORIES = new Set<string>(['Req', 'Task', 'Bug'])
-const VALID_PRESETS = new Set<string>(['all', 'assignedToMe', 'createdByMe'])
-const VALID_VIEW_MODES = new Set<string>(['list', 'table', 'grouped'])
-const VALID_CODEUP_STATES = new Set<string>(['all', 'opened', 'merged', 'closed'])
-const VALID_CODEUP_ROLES = new Set<string>(['all', 'authored', 'reviewing'])
-const VALID_FLOW_STATUSES = new Set<string>(['all', 'RUNNING', 'SUCCESS', 'FAIL'])
-
-export const EMPTY_PAGINATION: PaginationMeta = {
-  page: 1,
-  perPage: 20,
-  total: null,
-  totalPages: null,
-  nextPage: null,
-  hasNextPage: false,
-  hitWindowLimit: false
+export {
+  activeProfileIdAtom,
+  activeToolViewAtom,
+  apiBaseUrlAtom,
+  autoRefreshOnTriggerAtom,
+  bootingAtom,
+  configuredAtom,
+  connectErrorAtom,
+  connectingAtom,
+  copyFeedbackAtom,
+  copyTextWithFeedback,
+  currentUserAtom,
+  defaultAgentAtom,
+  dismissFeedback,
+  EMPTY_PAGINATION,
+  enableNotificationsAtom,
+  focusedWorkspaceIdAtom,
+  formatDateTime,
+  getPrefs,
+  getStatusTone,
+  handleUnauthorized,
+  needsReauthAtom,
+  normalizePrefs,
+  normalizePrLinks,
+  orcaAgentsByWorkspaceAtom,
+  orcaProjectsAtom,
+  orcaStateErrorAtom,
+  orcaStateLoadingAtom,
+  orcaWorkspacesAtom,
+  orgIdInputAtom,
+  pageSizeAtom,
+  patchPrefs,
+  prefsAtom,
+  prLinksAtom,
+  profilesAtom,
+  projectBindingsAtom,
+  promptTemplatesAtom,
+  recordWorkitemPrLink,
+  secretsProtectionAtom,
+  showFeedback,
+  tokenInputAtom,
+  updateLinkedPrStatus,
+  webBaseUrlAtom,
+  workspaceLinksAtom,
+  type CopyFeedback
 }
-
-// Persisted in plugin storage (`storage:own`) so project, tab, filters, sorting, view mode, and columns survive restart.
-export const prefsAtom = atom<PanelPreferences>('yunxiao.prefs', DEFAULT_PREFS, {
-  persist: 'storage'
-})
-
-// Connection & auth state (tokenInput is strictly in-memory and cleared right after connect).
-export const bootingAtom = atom<boolean>(true)
-export const configuredAtom = atom<boolean>(false)
-export const needsReauthAtom = atom<boolean>(false)
-export const secretsProtectionAtom = atom<'os-keyring' | 'unavailable'>('os-keyring')
-export const currentUserAtom = atom<YunxiaoUser | null>(null)
-export const pageSizeAtom = atom<number>(20)
-
-export const orgIdInputAtom = atom<string>('')
-export const tokenInputAtom = atom<string>('')
-export const connectingAtom = atom<boolean>(false)
-export const connectErrorAtom = atom<string | null>(null)
 
 // Projects & statuses.
 export const projectsAtom = atom<YunxiaoProject[]>([])
@@ -106,25 +154,36 @@ export const activeWorkitemIdAtom = atom<string | null>(null)
 export const detailAtom = atom<WorkItemDetail | null>(null)
 export const detailLoadingAtom = atom<boolean>(false)
 export const detailErrorAtom = atom<YunxiaoError | null>(null)
-
-// Feedback banner (copy, workspace, create, comment confirmations).
-export type CopyFeedback = { kind: 'success' | 'error' | 'info'; text: string } | null
-export const copyFeedbackAtom = atom<CopyFeedback>(null)
+export const childWorkitemsAtom = atom<WorkItemSummary[]>([])
+export const editWorkitemOpenAtom = atom<boolean>(false)
+export const editSubjectDraftAtom = atom<string>('')
+export const editDescDraftAtom = atom<string>('')
+export const editSprintDraftAtom = atom<string>('')
+export const workspaceSessionsAtom = atom<OrcaAgentSession[]>([])
+export const workspaceSessionsLoadingAtom = atom<boolean>(false)
 
 // Header account menu & disconnect confirmation.
 export const accountMenuOpenAtom = atom<boolean>(false)
 export const confirmDisconnectAtom = atom<boolean>(false)
 
-// Orca workspace integration state.
-export const orcaProjectsAtom = atom<OrcaProjectOption[]>([])
-export const orcaWorkspacesAtom = atom<OrcaWorkspaceOption[]>([])
-export const focusedWorkspaceIdAtom = atom<string | null>(null)
-export const workspaceLinksAtom = atom<Record<string, LinkedWorkspace[]>>({})
-export const prLinksAtom = atom<Record<string, LinkedPullRequest[]>>('yunxiao.prLinks', {}, {
-  persist: 'storage'
-})
-export const orcaStateLoadingAtom = atom<boolean>(false)
-export const orcaStateErrorAtom = atom<YunxiaoError | null>(null)
+// Multi-select batch dispatch state.
+export const batchSelectModeAtom = atom<boolean>(false)
+export const batchSelectedIdsAtom = atom<string[]>([])
+export const batchDispatchAgentAtom = atom<string>('claude')
+export const batchDispatchProjectIdAtom = atom<string>('')
+export const batchDispatchBaseBranchAtom = atom<string>('')
+export const batchDispatchConcurrencyAtom = atom<number>(2)
+export const batchDispatchSkipSetupAtom = atom<boolean>(false)
+export const batchDispatchSubmittingAtom = atom<boolean>(false)
+export const batchDispatchResultsAtom = atom<{ workitemId: string; serialNumber: string; ok: boolean; error?: string }[]>([])
+
+// Cold-start resolved context for WorkspaceContextBar.
+export const resolvedContextAtom = atom<{
+  branch: string
+  workitem: WorkItemSummary | null
+  pullRequest: CodeupChangeRequest | null
+} | null>(null)
+export const resolvedContextLoadingAtom = atom<boolean>(false)
 
 // Workspace & Agent composer state (shared by Workitems, PRs, and Pipelines).
 export type ComposerMode = WorkspaceComposerMode
@@ -153,6 +212,8 @@ export const createTypesLoadingAtom = atom<boolean>(false)
 export const createTypeIdAtom = atom<string>('')
 export const createAssigneeIdAtom = atom<string>('')
 export const createAssigneeFilterAtom = atom<string>('')
+export const createSprintIdAtom = atom<string>('')
+export const createPriorityAtom = atom<string>('')
 export const createSubjectDraftAtom = atom<string>('')
 export const createDescDraftAtom = atom<string>('')
 export const createSubmittingAtom = atom<boolean>(false)
@@ -173,14 +234,6 @@ let composerDetailReqSeq = 0
 let createTypesReqSeq = 0
 let orcaStateReqSeq = 0
 let linksMutationSeq = 0
-let copyTimer: ReturnType<typeof setTimeout> | null = null
-
-function clearCopyTimer(): void {
-  if (copyTimer !== null) {
-    clearTimeout(copyTimer)
-    copyTimer = null
-  }
-}
 
 export function resetRuntimeLifecycle(): void {
   panelRunId += 1
@@ -193,157 +246,25 @@ export function resetRuntimeLifecycle(): void {
   createTypesReqSeq = 0
   orcaStateReqSeq = 0
   linksMutationSeq = 0
-  clearCopyTimer()
+  resetCoreTimers()
 }
 
 export function disposeRuntimeLifecycle(): void {
   panelRunId += 1
-  clearCopyTimer()
+  resetCoreTimers()
 }
 
 function isRunActive(runId: number, ctx?: PanelContext): boolean {
   return runId === panelRunId && !ctx?.signal.aborted
 }
 
-export function normalizePrefs(raw: unknown): PanelPreferences {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return { ...DEFAULT_PREFS, visibleColumns: [...DEFAULT_VISIBLE_COLUMNS], statusIds: [], statusNames: {} }
-  }
-  const obj = raw as Record<string, unknown>
-  const activeModule: PanelModule =
-    typeof obj.activeModule === 'string' && VALID_MODULES.has(obj.activeModule)
-      ? (obj.activeModule as PanelModule)
-      : 'workitems'
-  const projectId = typeof obj.projectId === 'string' && obj.projectId.trim() ? obj.projectId.trim() : null
-  const sprintId = typeof obj.sprintId === 'string' && obj.sprintId.trim() ? obj.sprintId.trim() : null
-  const sprintName = typeof obj.sprintName === 'string' && obj.sprintName.trim() ? obj.sprintName.trim() : null
-  const category: WorkitemCategory =
-    typeof obj.category === 'string' && VALID_CATEGORIES.has(obj.category)
-      ? (obj.category as WorkitemCategory)
-      : 'Req'
-  const preset: PresetFilter =
-    typeof obj.preset === 'string' && VALID_PRESETS.has(obj.preset)
-      ? (obj.preset as PresetFilter)
-      : 'all'
-  const statusIds = Array.isArray(obj.statusIds)
-    ? Array.from(new Set(obj.statusIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)))
-    : []
-  const statusNames: Record<string, string> = {}
-  if (obj.statusNames && typeof obj.statusNames === 'object' && !Array.isArray(obj.statusNames)) {
-    for (const [k, v] of Object.entries(obj.statusNames as Record<string, unknown>)) {
-      if (typeof v === 'string' && v.trim()) {
-        statusNames[k] = v
-      }
-    }
-  }
-  const search = typeof obj.search === 'string' ? obj.search : ''
-  const orderBy: SortField = obj.orderBy === 'name' ? 'name' : 'gmtCreate'
-  const sort: SortDirection = obj.sort === 'asc' ? 'asc' : 'desc'
-  const viewMode: ViewMode =
-    typeof obj.viewMode === 'string' && VALID_VIEW_MODES.has(obj.viewMode)
-      ? (obj.viewMode as ViewMode)
-      : 'list'
-  const rawCols = Array.isArray(obj.visibleColumns)
-    ? obj.visibleColumns.filter((c): c is ColumnKey => typeof c === 'string' && VALID_COLUMN_KEYS.has(c))
-    : []
-  const visibleColumns = rawCols.length > 0 ? Array.from(new Set(rawCols)) : [...DEFAULT_VISIBLE_COLUMNS]
-  const onlyWithWorkspace = obj.onlyWithWorkspace === true
-  const syncWorkitemOnStart = obj.syncWorkitemOnStart === true
-  const lastOrcaProjectId =
-    typeof obj.lastOrcaProjectId === 'string' && obj.lastOrcaProjectId.trim()
-      ? obj.lastOrcaProjectId.trim()
-      : null
-  const lastAgent =
-    typeof obj.lastAgent === 'string' && obj.lastAgent.trim() ? obj.lastAgent.trim() : 'claude'
-  const codeupRepoId =
-    typeof obj.codeupRepoId === 'string' && obj.codeupRepoId.trim() ? obj.codeupRepoId.trim() : null
-  const codeupState: CodeupStateFilter =
-    typeof obj.codeupState === 'string' && VALID_CODEUP_STATES.has(obj.codeupState)
-      ? (obj.codeupState as CodeupStateFilter)
-      : 'opened'
-  const codeupRole: CodeupRoleFilter =
-    typeof obj.codeupRole === 'string' && VALID_CODEUP_ROLES.has(obj.codeupRole)
-      ? (obj.codeupRole as CodeupRoleFilter)
-      : 'all'
-  const flowPipelineId =
-    typeof obj.flowPipelineId === 'string' && obj.flowPipelineId.trim()
-      ? obj.flowPipelineId.trim()
-      : null
-  const flowStatusFilter: FlowStatusFilter =
-    typeof obj.flowStatusFilter === 'string' && VALID_FLOW_STATUSES.has(obj.flowStatusFilter)
-      ? (obj.flowStatusFilter as FlowStatusFilter)
-      : 'all'
-
-  return {
-    activeModule,
-    projectId,
-    category,
-    preset,
-    sprintId,
-    sprintName,
-    statusIds,
-    statusNames,
-    search,
-    orderBy,
-    sort,
-    viewMode,
-    visibleColumns,
-    onlyWithWorkspace,
-    syncWorkitemOnStart,
-    lastOrcaProjectId,
-    lastAgent,
-    codeupRepoId,
-    codeupState,
-    codeupRole,
-    flowPipelineId,
-    flowStatusFilter
-  }
-}
-
-export function getPrefs(): PanelPreferences {
-  return normalizePrefs(read(prefsAtom))
-}
-
-export function patchPrefs(patch: Partial<PanelPreferences>): PanelPreferences {
-  const next = { ...getPrefs(), ...patch }
-  set(prefsAtom, next)
-  return next
-}
-
 export function setActiveModule(mod: PanelModule): void {
   set(accountMenuOpenAtom, false)
   set(confirmDisconnectAtom, false)
   set(filterDrawerOpenAtom, false)
+  set(activeToolViewAtom, null)
   if (getPrefs().activeModule === mod) return
   patchPrefs({ activeModule: mod })
-}
-
-export function getStatusTone(statusName: string): Tone {
-  const s = statusName.toLowerCase()
-  if (/已完成|完成|已关闭|关闭|已解决|已发布|已修复|done|closed|resolved|fixed/.test(s)) {
-    return 'success'
-  }
-  if (/拒绝|驳回|阻塞|挂起|失败|blocked|rejected|failed|reopen/.test(s)) {
-    return 'danger'
-  }
-  if (/待确认|待处理|新建|待开发|未开始|todo|open|new|pending|triage/.test(s)) {
-    return 'neutral'
-  }
-  if (/测试|验收|评审|审查|review|testing|verify/.test(s)) {
-    return 'warning'
-  }
-  if (/进行中|开发中|处理中|修复中|doing|progress|active/.test(s)) {
-    return 'accent'
-  }
-  return 'neutral'
-}
-
-export function formatDateTime(ms: number | null): string {
-  if (typeof ms !== 'number' || !Number.isFinite(ms)) return '-'
-  const d = new Date(ms)
-  if (!Number.isFinite(d.getTime())) return '-'
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
 export function mergeStatusOptions(
@@ -379,13 +300,6 @@ export function groupWorkitemsByStatus(
     }
   }
   return Array.from(groups.values())
-}
-
-export function handleUnauthorized(error: YunxiaoError): void {
-  if (error.code === 'unauthorized') {
-    set(needsReauthAtom, true)
-    set(connectErrorAtom, error.message)
-  }
 }
 
 async function fetchSprintsFor(projectId: string, runId: number): Promise<void> {
@@ -642,6 +556,18 @@ export async function bootstrap(ctx?: PanelContext): Promise<void> {
     set(currentUserAtom, status.user)
     set(configuredAtom, status.configured)
     set(needsReauthAtom, false)
+    if (status.apiBaseUrl !== undefined) set(apiBaseUrlAtom, status.apiBaseUrl)
+    if (status.webBaseUrl !== undefined) set(webBaseUrlAtom, status.webBaseUrl)
+    if (status.defaultAgent !== undefined) set(defaultAgentAtom, status.defaultAgent)
+    if (status.enableNotifications !== undefined) {
+      set(enableNotificationsAtom, status.enableNotifications)
+    }
+    if (status.autoRefreshOnTrigger !== undefined) {
+      set(autoRefreshOnTriggerAtom, status.autoRefreshOnTrigger)
+    }
+    if (status.promptTemplates) set(promptTemplatesAtom, status.promptTemplates)
+    if (status.profiles) set(profilesAtom, status.profiles)
+    if (status.activeProfileId !== undefined) set(activeProfileIdAtom, status.activeProfileId)
     set(bootingAtom, false)
 
     if (status.configured) {
@@ -943,7 +869,7 @@ export function toggleColumn(columnKey: ColumnKey): void {
 }
 
 export function resetDefaultColumns(): void {
-  patchPrefs({ visibleColumns: [...DEFAULT_VISIBLE_COLUMNS] })
+  patchPrefs({ visibleColumns: ['serialNumber', 'subject', 'status', 'assignedTo', 'gmtModified'] })
 }
 
 export function goToPage(nextPage: number): void {
@@ -976,6 +902,8 @@ export async function openDetail(workitemId: string): Promise<void> {
   }
   set(commentErrorAtom, null)
   set(workitemUpdateErrorAtom, null)
+  set(editWorkitemOpenAtom, false)
+  set(childWorkitemsAtom, [])
   set(activeWorkitemIdAtom, workitemId)
   set(detailLoadingAtom, true)
   set(detailErrorAtom, null)
@@ -992,6 +920,9 @@ export async function openDetail(workitemId: string): Promise<void> {
       return
     }
     set(detailAtom, res.data)
+    set(editSubjectDraftAtom, res.data.subject)
+    set(editDescDraftAtom, res.data.description)
+    set(editSprintDraftAtom, res.data.sprintId ?? '')
   } catch (err) {
     if (runId !== panelRunId || seq !== detailReqSeq) return
     set(detailLoadingAtom, false)
@@ -1016,37 +947,226 @@ export function closeDetail(): void {
   set(detailLoadingAtom, false)
 }
 
-export function dismissFeedback(): void {
-  clearCopyTimer()
-  set(copyFeedbackAtom, null)
-}
-
-export function showFeedback(kind: 'success' | 'error' | 'info', text: string): void {
-  const runId = panelRunId
-  clearCopyTimer()
-  set(copyFeedbackAtom, { kind, text })
-  const durationMs = kind === 'error' ? 7000 : 3500
-  copyTimer = setTimeout(() => {
-    if (runId === panelRunId) {
-      set(copyFeedbackAtom, null)
-    }
-    copyTimer = null
-  }, durationMs)
-}
-
-export async function copyTextWithFeedback(text: string, label: string): Promise<void> {
-  const runId = panelRunId
+export async function loadChildWorkitemsForActive(): Promise<void> {
+  const detail = read(detailAtom)
+  const projectId = detail?.spaceId || getPrefs().projectId
+  if (!detail || !projectId) return
   try {
-    const res = await plugin.request('yunxiao.copyText', { text })
-    if (runId !== panelRunId) return
+    const res = await plugin.request('yunxiao.listChildWorkitems', {
+      projectId,
+      parentId: detail.id
+    })
+    if (res.ok) set(childWorkitemsAtom, res.data.items)
+  } catch {
+    // Ignore child item fetch failures.
+  }
+}
+
+export async function submitWorkitemEdit(): Promise<void> {
+  const detail = read(detailAtom)
+  if (!detail) return
+  const subject = read(editSubjectDraftAtom).trim()
+  const description = read(editDescDraftAtom)
+  const sprint = read(editSprintDraftAtom).trim()
+  if (!subject) {
+    set(workitemUpdateErrorAtom, '标题不能为空。')
+    return
+  }
+  set(workitemUpdatingAtom, true)
+  set(workitemUpdateErrorAtom, null)
+  try {
+    const res = await plugin.request('yunxiao.updateWorkitem', {
+      workitemId: detail.id,
+      subject,
+      description,
+      ...(sprint && sprint !== '__none__' ? { sprint } : {})
+    })
+    set(workitemUpdatingAtom, false)
+    if (!res.ok) {
+      set(workitemUpdateErrorAtom, res.error.message)
+      handleUnauthorized(res.error)
+      return
+    }
+    set(editWorkitemOpenAtom, false)
+    showFeedback('success', '工作项已更新')
+    void openDetail(detail.id)
+    void loadWorkitems(read(pageAtom))
+  } catch (err) {
+    set(workitemUpdatingAtom, false)
+    set(workitemUpdateErrorAtom, err instanceof Error ? err.message : '更新工作项失败。')
+  }
+}
+
+export async function openFileInOrca(workspaceId: string, filePath: string): Promise<void> {
+  try {
+    const res = await plugin.request('orca.openFile', { workspaceId, path: filePath })
+    if (!res.ok) showFeedback('error', res.error.message)
+  } catch (err) {
+    showFeedback('error', err instanceof Error ? err.message : '打开文件失败。')
+  }
+}
+
+export async function focusOrcaTerminal(terminalId: string): Promise<void> {
+  try {
+    const res = await plugin.request('orca.focusTerminal', { terminalId })
+    if (!res.ok) showFeedback('error', res.error.message)
+  } catch (err) {
+    showFeedback('error', err instanceof Error ? err.message : '聚焦终端失败。')
+  }
+}
+
+export async function loadWorkspaceSessions(workspaceId: string): Promise<void> {
+  set(workspaceSessionsLoadingAtom, true)
+  try {
+    const res = await plugin.request('orca.listAgentSessions', { workspaceId, limit: 8 })
+    if (res.ok) set(workspaceSessionsAtom, res.data.sessions)
+    else showFeedback('error', res.error.message)
+  } catch (err) {
+    showFeedback('error', err instanceof Error ? err.message : '读取历史会话失败。')
+  } finally {
+    set(workspaceSessionsLoadingAtom, false)
+  }
+}
+
+export async function resumeWorkspaceSession(
+  workspaceId: string,
+  agent: string,
+  sessionId: string
+): Promise<void> {
+  try {
+    const res = await plugin.request('orca.resumeAgentSession', { workspaceId, agent, sessionId })
     if (res.ok) {
-      showFeedback('success', `已复制${label}`)
+      showFeedback('success', res.data.started ? '已恢复 Agent 会话' : '该会话已在终端中运行')
     } else {
-      showFeedback('error', res.message)
+      showFeedback('error', res.error.message)
     }
   } catch (err) {
-    if (runId !== panelRunId) return
-    showFeedback('error', err instanceof Error ? err.message : `复制${label}失败。`)
+    showFeedback('error', err instanceof Error ? err.message : '恢复会话失败。')
+  }
+}
+
+export function handleAgentStatusEvent(payload: {
+  workspaceId: string | null
+  terminalId?: string
+  title?: string
+  state: 'working' | 'blocked' | 'waiting' | 'done'
+  receivedAt: number
+  sessionId?: string
+}): void {
+  if (!payload.workspaceId) return
+  const current = read(orcaAgentsByWorkspaceAtom)
+  const list = [...(current[payload.workspaceId] ?? [])]
+  const matchIdx = list.findIndex(
+    (a) => (payload.terminalId && a.terminalId === payload.terminalId) || (payload.sessionId && a.sessionId === payload.sessionId)
+  )
+  const entry = {
+    terminalId: payload.terminalId ?? null,
+    title: payload.title ?? null,
+    agent: matchIdx >= 0 ? list[matchIdx].agent : null,
+    state: payload.state,
+    stateStartedAt: payload.receivedAt,
+    sessionId: payload.sessionId ?? null,
+    taskTitle: matchIdx >= 0 ? list[matchIdx].taskTitle : null
+  }
+  if (matchIdx >= 0) list[matchIdx] = entry
+  else list.unshift(entry)
+  set(orcaAgentsByWorkspaceAtom, { ...current, [payload.workspaceId]: list })
+}
+
+export async function resolveCurrentWorkspaceContext(branch: string, serial?: string | null): Promise<void> {
+  const prefs = getPrefs()
+  set(resolvedContextLoadingAtom, true)
+  try {
+    const res = await plugin.request('yunxiao.resolveContext', {
+      branch,
+      ...(serial ? { serial } : {}),
+      projectId: prefs.projectId,
+      repoId: prefs.codeupRepoId
+    })
+    if (res.ok) {
+      set(resolvedContextAtom, {
+        branch,
+        workitem: res.data.workitem,
+        pullRequest: res.data.pullRequest
+      })
+    }
+  } catch {
+    // Best-effort lookup.
+  } finally {
+    set(resolvedContextLoadingAtom, false)
+  }
+}
+
+export function toggleBatchSelectItem(workitemId: string): void {
+  const cur = read(batchSelectedIdsAtom)
+  if (cur.includes(workitemId)) {
+    set(batchSelectedIdsAtom, cur.filter((id) => id !== workitemId))
+  } else {
+    set(batchSelectedIdsAtom, [...cur, workitemId])
+  }
+}
+
+export function openBatchDispatch(): void {
+  const gitProjects = read(orcaProjectsAtom).filter((p) => p.kind === 'git')
+  const prefs = getPrefs()
+  const preferredProject =
+    prefs.lastOrcaProjectId && gitProjects.some((p) => p.id === prefs.lastOrcaProjectId)
+      ? prefs.lastOrcaProjectId
+      : (gitProjects[0]?.id ?? '')
+  set(batchDispatchProjectIdAtom, preferredProject)
+  set(batchDispatchAgentAtom, read(defaultAgentAtom) || prefs.lastAgent || 'claude')
+  set(batchDispatchResultsAtom, [])
+  set(activeToolViewAtom, 'batch')
+}
+
+export async function submitBatchDispatch(): Promise<void> {
+  const selectedIds = read(batchSelectedIdsAtom)
+  const items = read(workitemsAtom).filter((w) => selectedIds.includes(w.id))
+  const projectId =
+    read(batchDispatchProjectIdAtom) ||
+    read(orcaProjectsAtom).find((p) => p.kind === 'git')?.id ||
+    ''
+  const project = read(orcaProjectsAtom).find((p) => p.id === projectId)
+  if (!projectId || items.length === 0) {
+    showFeedback('error', '请选择目标 Git 项目和至少一个工作项。')
+    return
+  }
+  const tpls = read(promptTemplatesAtom)
+  set(batchDispatchSubmittingAtom, true)
+  try {
+    const baseBranch = read(batchDispatchBaseBranchAtom).trim()
+    const agent = read(batchDispatchAgentAtom)
+    const res = await plugin.request('orca.batchCreateWorkspaces', {
+      projectId,
+      hostId: project?.hostId ?? null,
+      projectName: project?.name ?? null,
+      ...(baseBranch ? { baseBranch } : {}),
+      ...(agent ? { agent } : {}),
+      skipSetup: read(batchDispatchSkipSetupAtom),
+      concurrency: read(batchDispatchConcurrencyAtom),
+      items: items.map((w) => ({
+        workitemId: w.id,
+        serialNumber: w.serialNumber,
+        subject: w.subject,
+        branchName: suggestBranchName(w),
+        prompt: buildWorkitemPrompt(w, tpls.workitem)
+      }))
+    })
+    if (!res.ok) {
+      showFeedback('error', res.error.message)
+      return
+    }
+    set(workspaceLinksAtom, res.data.links)
+    set(batchDispatchResultsAtom, res.data.results)
+    const okCount = res.data.results.filter((r) => r.ok).length
+    showFeedback('success', `批量派发完成：成功 ${okCount} / ${res.data.results.length}`)
+    set(batchSelectModeAtom, false)
+    set(batchSelectedIdsAtom, [])
+    void refreshOrcaState()
+  } catch (err) {
+    showFeedback('error', err instanceof Error ? err.message : '批量派发失败。')
+  } finally {
+    set(batchDispatchSubmittingAtom, false)
   }
 }
 
@@ -1078,6 +1198,12 @@ export async function refreshOrcaState(): Promise<void> {
     set(orcaProjectsAtom, res.data.projects)
     set(orcaWorkspacesAtom, res.data.workspaces)
     set(focusedWorkspaceIdAtom, res.data.focusedWorkspaceId)
+    if (res.data.agents) {
+      set(orcaAgentsByWorkspaceAtom, { ...read(orcaAgentsByWorkspaceAtom), ...res.data.agents })
+    }
+    if (res.data.bindings) {
+      set(projectBindingsAtom, res.data.bindings)
+    }
     if (mutSeq === linksMutationSeq) {
       set(workspaceLinksAtom, res.data.links)
     }
@@ -1199,13 +1325,14 @@ export function openWorkspaceComposer(
   workspaceId?: string
 ): void {
   const hasFullDetail = 'description' in item && typeof item.description === 'string'
+  const tpls = read(promptTemplatesAtom)
   openWorkspaceComposerForTarget({
     kind: 'workitem',
     id: item.id,
     badge: item.serialNumber,
     title: item.subject,
     suggestedBranch: suggestBranchName(item),
-    initialPrompt: buildWorkitemPrompt(item),
+    initialPrompt: buildWorkitemPrompt(item, tpls.workitem),
     initialMode: mode,
     initialWorkspaceId: workspaceId,
     linkableWorkitemId: item.id,
@@ -1214,69 +1341,6 @@ export function openWorkspaceComposer(
     workitemAssignedToId: item.assignedToId,
     workitemSerial: item.serialNumber
   })
-}
-
-export function normalizePrLinks(raw: unknown): Record<string, LinkedPullRequest[]> {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
-  const result: Record<string, LinkedPullRequest[]> = {}
-  for (const [workitemId, value] of Object.entries(raw as Record<string, unknown>)) {
-    if (!workitemId || !Array.isArray(value)) continue
-    const list: LinkedPullRequest[] = []
-    const seen = new Set<string>()
-    for (const entry of value) {
-      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
-      const obj = entry as Record<string, unknown>
-      const repoId = typeof obj.repoId === 'string' ? obj.repoId.trim() : ''
-      const localId = typeof obj.localId === 'string' ? obj.localId.trim() : ''
-      const key = `${repoId}:${localId}`
-      if (!repoId || !localId || seen.has(key)) continue
-      seen.add(key)
-      list.push({
-        repoId,
-        localId,
-        title: typeof obj.title === 'string' && obj.title.trim() ? obj.title : `PR #${localId}`,
-        sourceBranch: typeof obj.sourceBranch === 'string' ? obj.sourceBranch : '',
-        targetBranch: typeof obj.targetBranch === 'string' ? obj.targetBranch : '',
-        status: typeof obj.status === 'string' && obj.status.trim() ? obj.status : 'UNDER_REVIEW',
-        linkedAt:
-          typeof obj.linkedAt === 'number' && Number.isFinite(obj.linkedAt)
-            ? obj.linkedAt
-            : Date.now()
-      })
-    }
-    if (list.length > 0) result[workitemId] = list
-  }
-  return result
-}
-
-export function recordWorkitemPrLink(
-  workitemId: string,
-  pr: Omit<LinkedPullRequest, 'linkedAt'>
-): void {
-  if (!workitemId || !pr.repoId || !pr.localId) return
-  const current = normalizePrLinks(read(prLinksAtom))
-  const existing = current[workitemId] ?? []
-  const key = `${pr.repoId}:${pr.localId}`
-  const entry: LinkedPullRequest = { ...pr, linkedAt: Date.now() }
-  const nextList = [entry, ...existing.filter((item) => `${item.repoId}:${item.localId}` !== key)]
-  set(prLinksAtom, { ...current, [workitemId]: nextList })
-}
-
-export function updateLinkedPrStatus(repoId: string, localId: string, status: string): void {
-  if (!repoId || !localId || !status) return
-  const current = normalizePrLinks(read(prLinksAtom))
-  let changed = false
-  const next: Record<string, LinkedPullRequest[]> = {}
-  for (const [workitemId, list] of Object.entries(current)) {
-    next[workitemId] = list.map((item) => {
-      if (item.repoId === repoId && item.localId === localId && item.status !== status) {
-        changed = true
-        return { ...item, status }
-      }
-      return item
-    })
-  }
-  if (changed) set(prLinksAtom, next)
 }
 
 export async function transitionWorkitemFromExternal(
@@ -1616,6 +1680,8 @@ export function closeCreateWorkitem(): void {
 export function clearCreateWorkitemDraft(): void {
   set(createSubjectDraftAtom, '')
   set(createDescDraftAtom, '')
+  set(createSprintIdAtom, '')
+  set(createPriorityAtom, '')
   set(createAssigneeIdAtom, read(currentUserAtom)?.id ?? '')
   set(createAssigneeFilterAtom, '')
   set(createErrorAtom, null)
@@ -1639,6 +1705,8 @@ export async function submitCreateWorkitem(): Promise<void> {
     return
   }
 
+  const sprint = read(createSprintIdAtom)
+  const priority = read(createPriorityAtom)
   const runId = panelRunId
   set(createSubmittingAtom, true)
   set(createErrorAtom, null)
@@ -1648,7 +1716,9 @@ export async function submitCreateWorkitem(): Promise<void> {
       workitemTypeId,
       subject,
       description,
-      ...(assignedTo ? { assignedTo } : {})
+      ...(assignedTo ? { assignedTo } : {}),
+      ...(sprint && sprint !== '__none__' ? { sprint } : {}),
+      ...(priority && priority !== '__none__' ? { priority } : {})
     })
     if (runId !== panelRunId) return
     set(createSubmittingAtom, false)
@@ -1716,6 +1786,47 @@ export function subscribeSettingsChanges(ctx: PanelContext): void {
               void loadWorkitems(1)
             }
           }
+        })
+      } else if (key === 'organizationId') {
+        void settings.get('organizationId').then((val) => {
+          if (typeof val === 'string') {
+            set(orgIdInputAtom, val.trim())
+            if (read(configuredAtom) && !read(needsReauthAtom)) {
+              void loadProjects()
+            }
+          }
+        })
+      } else if (key === 'apiBaseUrl') {
+        void settings.get('apiBaseUrl').then((val) => {
+          if (typeof val === 'string') set(apiBaseUrlAtom, val.trim())
+        })
+      } else if (key === 'webBaseUrl') {
+        void settings.get('webBaseUrl').then((val) => {
+          if (typeof val === 'string') set(webBaseUrlAtom, val.trim())
+        })
+      } else if (key === 'defaultAgent') {
+        void settings.get('defaultAgent').then((val) => {
+          if (typeof val === 'string' && val.trim()) set(defaultAgentAtom, val.trim())
+        })
+      } else if (key === 'enableNotifications') {
+        void settings.get('enableNotifications').then((val) => {
+          if (typeof val === 'boolean') set(enableNotificationsAtom, val)
+        })
+      } else if (key === 'autoRefreshOnTrigger') {
+        void settings.get('autoRefreshOnTrigger').then((val) => {
+          if (typeof val === 'boolean') set(autoRefreshOnTriggerAtom, val)
+        })
+      } else if (
+        key === 'promptTemplateWorkitem' ||
+        key === 'promptTemplateReview' ||
+        key === 'promptTemplateDebug'
+      ) {
+        void settings.get().then((all) => {
+          set(promptTemplatesAtom, {
+            workitem: typeof all.promptTemplateWorkitem === 'string' ? all.promptTemplateWorkitem : '',
+            review: typeof all.promptTemplateReview === 'string' ? all.promptTemplateReview : '',
+            debug: typeof all.promptTemplateDebug === 'string' ? all.promptTemplateDebug : ''
+          })
         })
       }
     })

@@ -1,12 +1,14 @@
 // Flow (Pipeline CI/CD) state atoms and async actions.
 
-import { atom, plugin, read, set, type Tone } from 'orca'
+import { atom, files, plugin, read, set, type Tone } from 'orca'
 import {
+  autoRefreshOnTriggerAtom,
   EMPTY_PAGINATION,
   getPrefs,
   handleUnauthorized,
   openWorkspaceComposerForTarget,
   patchPrefs,
+  promptTemplatesAtom,
   showFeedback
 } from './panel-state'
 import type {
@@ -19,7 +21,7 @@ import type {
   PaginationMeta,
   YunxiaoError
 } from './protocol'
-import { buildPipelineDebugPrompt } from './task-actions'
+import { buildPipelineDebugPrompt, parseEnvLines } from './task-actions'
 
 export const flowLoadedAtom = atom<boolean>(false)
 export const flowPipelinesAtom = atom<FlowPipeline[]>([])
@@ -40,6 +42,7 @@ export const flowTriggerOpenAtom = atom<boolean>(false)
 export const flowTriggerPipelineIdAtom = atom<string>('')
 export const flowTriggerBranchAtom = atom<string>('')
 export const flowTriggerCommentAtom = atom<string>('')
+export const flowTriggerEnvsAtom = atom<string>('')
 export const flowTriggerSubmittingAtom = atom<boolean>(false)
 export const flowTriggerErrorAtom = atom<string | null>(null)
 
@@ -93,6 +96,10 @@ export function toggleFlowAutoRefresh(enabled: boolean): void {
       return
     }
     refreshPipelineRunDetail()
+    const expandedJobId = read(activeLogJobIdAtom)
+    if (expandedJobId && !read(flowJobLogLoadingAtom)) {
+      void loadPipelineJobLog(expandedJobId)
+    }
   }, 10000)
   if (typeof timer === 'object' && timer !== null && 'unref' in timer && typeof timer.unref === 'function') {
     timer.unref()
@@ -366,10 +373,12 @@ export async function triggerSelectedPipeline(): Promise<void> {
   try {
     const branch = read(flowTriggerBranchAtom).trim()
     const comment = read(flowTriggerCommentAtom).trim()
+    const envs = parseEnvLines(read(flowTriggerEnvsAtom))
     const res = await plugin.request('flow.triggerPipelineRun', {
       pipelineId,
       ...(branch ? { branch } : {}),
-      ...(comment ? { comment } : {})
+      ...(comment ? { comment } : {}),
+      ...(Object.keys(envs).length > 0 ? { envs } : {})
     })
     if (runId !== flowRunSeq) return
     set(flowTriggerSubmittingAtom, false)
@@ -383,7 +392,11 @@ export async function triggerSelectedPipeline(): Promise<void> {
     const pipelineName =
       read(flowPipelinesAtom).find((p) => p.id === pipelineId)?.name ?? `流水线 ${pipelineId}`
     void loadPipelineRuns(1)
-    void openPipelineRunDetail(pipelineId, res.data.runId, pipelineName)
+    void openPipelineRunDetail(pipelineId, res.data.runId, pipelineName).then(() => {
+      if (read(autoRefreshOnTriggerAtom) && read(activeRunKeyAtom)?.runId === res.data.runId) {
+        toggleFlowAutoRefresh(true)
+      }
+    })
   } catch (err) {
     if (runId !== flowRunSeq) return
     set(flowTriggerSubmittingAtom, false)
@@ -576,6 +589,32 @@ export async function stopFlowJob(jobId: string): Promise<void> {
   }
 }
 
+export async function exportFullJobLog(jobId: string, jobName: string): Promise<void> {
+  const key = read(activeRunKeyAtom)
+  if (!key) return
+  try {
+    const res = await plugin.request('flow.getPipelineJobLog', {
+      pipelineId: key.pipelineId,
+      runId: key.runId,
+      jobId,
+      full: true
+    })
+    if (!res.ok) {
+      showFeedback('error', res.error.message)
+      return
+    }
+    const safeName = jobName.replace(/[^a-zA-Z0-9._-]+/g, '-').slice(0, 40) || jobId
+    const saved = await files.saveAs({
+      suggestedName: `flow-${key.runId}-${safeName}.log`,
+      mimeType: 'text/plain;charset=utf-8',
+      data: res.data.content
+    })
+    if (saved.status === 'saved') showFeedback('success', '已导出完整任务日志')
+  } catch (err) {
+    showFeedback('error', err instanceof Error ? err.message : '导出日志失败。')
+  }
+}
+
 export async function launchAgentDebugForJob(stageName: string, job: FlowPipelineJob): Promise<void> {
   const key = read(activeRunKeyAtom)
   if (!key) return
@@ -585,6 +624,7 @@ export async function launchAgentDebugForJob(stageName: string, job: FlowPipelin
     logText = (await loadPipelineJobLog(job.id)) ?? ''
   }
   const branch = read(flowFocusedBranchAtom)
+  const tpls = read(promptTemplatesAtom)
   openWorkspaceComposerForTarget({
     kind: 'pipeline',
     id: `flow:${key.pipelineId}:${key.runId}:${job.id}`,
@@ -597,7 +637,8 @@ export async function launchAgentDebugForJob(stageName: string, job: FlowPipelin
       stageName,
       jobName: job.name,
       branch,
-      log: logText
+      log: logText,
+      template: tpls.debug
     }),
     initialMode: 'launch'
   })

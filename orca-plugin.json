@@ -4,8 +4,8 @@
   "execution": "trusted-worker",
   "id": "yunxiao-panel",
   "name": "云效",
-  "version": "0.5.0",
-  "description": "在右侧栏集成阿里云云效（中心站）：Projex 工作项与迭代、Codeup 代码库与合并请求（PR/MR）、Flow 流水线与日志，深度联动 Orca 工作区与 Agent。",
+  "version": "0.6.0",
+  "description": "在右侧栏打造 AI 研发交付副驾驶：聚焦收件箱、Projex 工作项、Codeup PR/MR、Flow 流水线，结合 Agent 实时状态、状态栏通知、双向 AI 回写与多工作区批量派发。",
   "license": "MIT",
   "engines": {
     "orca": ">=1.4.259"
@@ -21,6 +21,49 @@
         "entry": "src/panel.tsx",
         "ui": "components"
       }
+    ],
+    "statusBarItems": [
+      {
+        "id": "yunxiao-status",
+        "text": "云效",
+        "icon": "layers",
+        "tone": "neutral",
+        "tooltip": "云效研发状态摘要",
+        "command": "yunxiao.showStatusSummary"
+      }
+    ],
+    "commands": [
+      {
+        "id": "yunxiao.showStatusSummary",
+        "title": "云效：查看研发状态摘要",
+        "when": "global"
+      },
+      {
+        "id": "yunxiao.openCurrentWorkitem",
+        "title": "云效：定位当前工作区工作项",
+        "when": "workspace"
+      },
+      {
+        "id": "yunxiao.createPrFromCurrentBranch",
+        "title": "云效：从当前分支发起 PR",
+        "when": "workspace"
+      },
+      {
+        "id": "yunxiao.triggerMatchedPipeline",
+        "title": "云效：触发当前分支流水线",
+        "when": "workspace"
+      },
+      {
+        "id": "yunxiao.generateReport",
+        "title": "云效：生成研发日报/周报",
+        "when": "global"
+      }
+    ],
+    "events": [
+      { "on": "workspace.changed" },
+      { "on": "workspace.created" },
+      { "on": "workspace.removed" },
+      { "on": "agent.status.changed" }
     ],
     "settings": [
       {
@@ -39,6 +82,71 @@
         "default": 20,
         "minimum": 5,
         "maximum": 100
+      },
+      {
+        "key": "apiBaseUrl",
+        "title": "OpenAPI 地址（可选）",
+        "description": "私有部署或专有云可填写自定义云效 OpenAPI 地址；留空使用中心站。",
+        "type": "string",
+        "default": "",
+        "placeholder": "https://openapi-rdc.aliyuncs.com"
+      },
+      {
+        "key": "webBaseUrl",
+        "title": "云效 Web 地址（可选）",
+        "description": "用于生成工作项与流水线外链跳转地址；留空使用默认域名。",
+        "type": "string",
+        "default": "",
+        "placeholder": "https://devops.aliyun.com"
+      },
+      {
+        "key": "defaultAgent",
+        "title": "默认 Agent",
+        "description": "创建工作区或批量派发时默认选中的 Agent 标识。",
+        "type": "string",
+        "default": "claude",
+        "placeholder": "claude"
+      },
+      {
+        "key": "enableNotifications",
+        "title": "桌面通知",
+        "description": "当关联工作区的 Agent 完成/等待确认或触发的流水线结束时发送桌面通知。",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "autoRefreshOnTrigger",
+        "title": "触发后自动刷新流水线",
+        "description": "手动触发 Flow 流水线进入详情页后自动开启每 10 秒刷新。",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "promptTemplateWorkitem",
+        "title": "工作项 Prompt 模板（可选）",
+        "description": "支持变量：{{serial}} {{subject}} {{status}} {{branch}} {{description}} {{comments}}。",
+        "type": "string",
+        "multiline": true,
+        "default": "",
+        "maxLength": 10000
+      },
+      {
+        "key": "promptTemplateReview",
+        "title": "PR Review Prompt 模板（可选）",
+        "description": "支持变量：{{prId}} {{prTitle}} {{branch}} {{description}} {{diff}} {{comments}}。",
+        "type": "string",
+        "multiline": true,
+        "default": "",
+        "maxLength": 10000
+      },
+      {
+        "key": "promptTemplateDebug",
+        "title": "CI 排错 Prompt 模板（可选）",
+        "description": "支持变量：{{pipelineName}} {{stageName}} {{jobName}} {{branch}} {{log}}。",
+        "type": "string",
+        "multiline": true,
+        "default": "",
+        "maxLength": 10000
       }
     ]
   },
@@ -49,6 +157,12 @@
     { "kind": "workspace:read" },
     { "kind": "workspace:write" },
     { "kind": "workspace:create" },
-    { "kind": "agent:launch" }
+    { "kind": "agent:read" },
+    { "kind": "agent:launch" },
+    { "kind": "terminal:read" },
+    { "kind": "notifications:show" },
+    { "kind": "history:read" },
+    { "kind": "automation:read" },
+    { "kind": "automation:write" }
   ]
 }

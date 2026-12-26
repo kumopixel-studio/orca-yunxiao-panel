@@ -2,14 +2,22 @@ import { assert, describe, test } from 'orca/testing'
 import type { CodeupChangeRequestDetail, WorkItemDetail, WorkItemSummary } from './protocol'
 import {
   buildChangeRequestFixCommentsPrompt,
+  buildDailyWeeklyReportMarkdown,
+  buildPipelineRunWebUrl,
   buildPrDraftFromWorkitem,
+  buildPrPatchExport,
   buildWorkitemPrompt,
+  buildWorkitemWebUrl,
   computeDiffStats,
   extractSerialNumberFromText,
   findCompletedStatus,
   findInProgressStatus,
   isDefaultBranchName,
   isSafeExternalUrl,
+  isStrictSerialNumber,
+  parseEnvLines,
+  renderPromptTemplate,
+  stripAnsi,
   suggestBranchName,
   validateBranchName
 } from './task-actions'
@@ -227,5 +235,68 @@ describe('task-actions', () => {
     assert.ok(prompt.includes('src/order.ts:42'))
     assert.ok(prompt.includes('这里应该做空值判断'))
     assert.ok(!prompt.includes('已修复'))
+  })
+
+  test('stripAnsi, renderPromptTemplate, parseEnvLines, isStrictSerialNumber, web URLs, and report helpers', () => {
+    assert.equal(stripAnsi('\u001b[32mPASS\u001b[0m \u001b]0;title\u0007ok'), 'PASS ok')
+    assert.equal(isStrictSerialNumber('CORE-101'), true)
+    assert.equal(isStrictSerialNumber('导出'), false)
+    assert.deepEqual(parseEnvLines('# comment\nFOO=bar\nBAD LINE\nEMPTY=\nBAZ=a=b'), {
+      FOO: 'bar',
+      EMPTY: '',
+      BAZ: 'a=b'
+    })
+    assert.equal(
+      renderPromptTemplate('Task {{serial}}: {{subject}}', { serial: 'CORE-1', subject: 'Hi' }, 'fallback'),
+      'Task CORE-1: Hi'
+    )
+    assert.equal(renderPromptTemplate('   ', {}, 'fallback'), 'fallback')
+    assert.equal(
+      buildWorkitemWebUrl('https://devops.example.com/', 'org-1', 'wi-1'),
+      'https://devops.example.com/projex/organization/org-1/workitem/wi-1'
+    )
+    assert.equal(
+      buildPipelineRunWebUrl('', 'org-1', 'p-1', '42'),
+      'https://devops.aliyun.com/flow/pipelines/p-1/42'
+    )
+    const report = buildDailyWeeklyReportMarkdown({
+      days: 7,
+      userName: '张伟',
+      workitems: [],
+      pullRequests: [],
+      pipelineRuns: []
+    })
+    assert.ok(report.includes('研发周报'))
+    assert.ok(report.includes('张伟'))
+
+    const patch = buildPrPatchExport({
+      localId: '10',
+      projectId: 'r-1',
+      projectName: null,
+      title: 'Test',
+      description: '',
+      sourceBranch: 'feat/a',
+      targetBranch: 'main',
+      status: 'UNDER_REVIEW',
+      authorName: '张伟',
+      authorId: null,
+      reviewers: [],
+      conflictCheckStatus: null,
+      allRequirementsPass: null,
+      ahead: null,
+      behind: null,
+      totalCommentCount: 0,
+      unResolvedCommentCount: 0,
+      createTime: null,
+      updateTime: null,
+      webUrl: null,
+      latestPatchSetBizId: null,
+      diffs: [{ oldPath: 'a.ts', newPath: 'a.ts', newFile: false, deletedFile: false, renamedFile: false, diff: '+1', truncated: false }],
+      diffsTruncated: false,
+      diffsError: null,
+      comments: [],
+      commentsError: null
+    })
+    assert.ok(patch.includes('diff --git a/a.ts b/a.ts'))
   })
 })

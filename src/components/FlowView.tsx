@@ -17,7 +17,8 @@ import {
   Skeleton,
   Spinner,
   Stack,
-  Text
+  Text,
+  Textarea
 } from 'orca'
 import {
   applyFlowSearch,
@@ -34,6 +35,7 @@ import {
   flowSearchDraftAtom,
   flowTriggerBranchAtom,
   flowTriggerCommentAtom,
+  flowTriggerEnvsAtom,
   flowTriggerErrorAtom,
   flowTriggerOpenAtom,
   flowTriggerPipelineIdAtom,
@@ -85,6 +87,7 @@ export function FlowView() {
   const triggerPipelineId = read(flowTriggerPipelineIdAtom)
   const triggerBranch = read(flowTriggerBranchAtom)
   const triggerComment = read(flowTriggerCommentAtom)
+  const triggerEnvs = read(flowTriggerEnvsAtom)
   const triggerSubmitting = read(flowTriggerSubmittingAtom)
   const triggerError = read(flowTriggerErrorAtom)
 
@@ -95,7 +98,9 @@ export function FlowView() {
     pipelines.length > 0
       ? [
           { value: ALL_PIPELINES_VALUE, label: '全部流水线' },
-          ...pipelines.slice(0, MAX_PIPELINE_OPTIONS).map((p) => ({ value: p.id, label: p.name }))
+          ...pipelines
+            .slice(0, MAX_PIPELINE_OPTIONS)
+            .map((p) => ({ value: p.id, label: p.matched ? `${p.name}（当前仓库）` : p.name }))
         ]
       : [
           {
@@ -257,6 +262,14 @@ export function FlowView() {
                 if (triggerError) set(flowTriggerErrorAtom, null)
               }}
             />
+            <Textarea
+              label="自定义环境变量（可选，每行 KEY=VALUE）"
+              rows={2}
+              placeholder="DEPLOY_ENV=staging"
+              value={triggerEnvs}
+              disabled={triggerSubmitting}
+              onChange={(val) => set(flowTriggerEnvsAtom, val)}
+            />
             <Row gap="sm" align="center">
               <Button
                 size="sm"
@@ -361,6 +374,7 @@ export function FlowView() {
                         {formatTriggerMode(run.triggerMode)}
                       </Text>
                     ) : null}
+                    {run.branch ? <Code>{run.branch}</Code> : null}
                   </Row>
                   {active && !run.endTime && hasStartTime ? (
                     <Text size="xs" muted>

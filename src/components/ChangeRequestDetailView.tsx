@@ -28,14 +28,21 @@ import {
   type KeyValueItem
 } from 'orca'
 import {
+  closeActiveCr,
   closeChangeRequestDetail,
+  crBranchRunsAtom,
+  crBranchRunsLoadingAtom,
   crCommentDraftAtom,
   crCommentErrorAtom,
+  crCommentFilterAtom,
   crCommentSubmittingAtom,
+  crConfirmCloseAtom,
   crDetailAtom,
   crDetailErrorAtom,
   crDetailLoadingAtom,
   crDetailTabAtom,
+  crInlineSubmittingAtom,
+  crInlineTargetAtom,
   crMergeConfirmAtom,
   crMergeErrorAtom,
   crMergeMessageAtom,
@@ -45,37 +52,47 @@ import {
   crReviewCommentAtom,
   crReviewErrorAtom,
   crReviewSubmittingAtom,
+  crTerminalReviewBusyAtom,
   dismissMergeFollowup,
+  exportCrPatchFile,
   formatReviewerOpinion,
   getCrStatusMeta,
   isCrOpen,
   launchAgentFixCommentsForCr,
   launchAgentReviewForCr,
   launchWorkspaceForCr,
+  loadAgentReviewFromTerminal,
+  loadBranchRunsForCr,
   mergedCrFollowupAtom,
   mergeFollowupCommentAtom,
   mergeFollowupStatusIdAtom,
   mergeFollowupSubmittingAtom,
   refreshChangeRequestDetail,
+  reopenActiveCr,
   resolveLinkedWorkitemForCr,
   submitCrComment,
+  submitCrInlineComment,
   submitCrMerge,
   submitCrReview,
-  submitMergeFollowup
+  submitMergeFollowup,
+  toggleCrCommentResolved
 } from '../codeup-state'
+import { getFlowStatusMeta, openPipelineRunDetail } from '../flow-state'
 import {
   copyTextWithFeedback,
+  focusedWorkspaceIdAtom,
   formatDateTime,
   getStatusTone,
   mergeStatusOptions,
   observedStatusesAtom,
   openDetail,
+  openFileInOrca,
   setActiveModule,
   workflowStatusesAtom
 } from '../panel-state'
 import type { CodeupMergeType } from '../protocol'
 import { computeDiffStats, isSafeExternalUrl } from '../task-actions'
-import { ErrorCallout, LoadingBar, openSafeExternalUrl, SubViewHeader } from './shared'
+import { ConfirmBar, ErrorCallout, LoadingBar, openSafeExternalUrl, SubViewHeader } from './shared'
 
 const MERGE_TYPE_OPTIONS: readonly { value: CodeupMergeType; label: string }[] = [
   { value: 'no-fast-forward', label: 'Merge Commit（默认）' },
@@ -93,6 +110,14 @@ export function ChangeRequestDetailView() {
   const commentDraft = read(crCommentDraftAtom)
   const commentSubmitting = read(crCommentSubmittingAtom)
   const commentError = read(crCommentErrorAtom)
+  const commentFilter = read(crCommentFilterAtom)
+  const inlineTarget = read(crInlineTargetAtom)
+  const inlineSubmitting = read(crInlineSubmittingAtom)
+  const confirmClose = read(crConfirmCloseAtom)
+  const branchRuns = read(crBranchRunsAtom)
+  const branchRunsLoading = read(crBranchRunsLoadingAtom)
+  const terminalReviewBusy = read(crTerminalReviewBusyAtom)
+  const focusedWorkspaceId = read(focusedWorkspaceIdAtom)
 
   const reviewComment = read(crReviewCommentAtom)
   const reviewSubmitting = read(crReviewSubmittingAtom)
@@ -177,7 +202,11 @@ export function ChangeRequestDetailView() {
 
   const statusMeta = getCrStatusMeta(detail.status)
   const open = isCrOpen(detail.status)
+  const isClosed = detail.status.toUpperCase() === 'CLOSED'
   const unresolvedComments = detail.comments.filter((c) => !c.resolved && c.content.trim().length > 0)
+  const visibleComments =
+    commentFilter === 'unresolved' ? unresolvedComments : detail.comments
+  const ciChecks = detail.ciChecks ?? []
   const linkedWorkitem = resolveLinkedWorkitemForCr(detail)
   const showMergeFollowup = Boolean(
     mergedFollowup &&
@@ -280,7 +309,35 @@ export function ChangeRequestDetailView() {
           >
             复制分支名
           </Button>
+          {open && !confirmClose ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              tone="danger"
+              onPress={() => set(crConfirmCloseAtom, true)}
+            >
+              关闭 PR
+            </Button>
+          ) : null}
+          {isClosed ? (
+            <Button
+              size="sm"
+              variant="outline"
+              onPress={() => void reopenActiveCr()}
+            >
+              重新打开 PR
+            </Button>
+          ) : null}
         </Row>
+        {confirmClose ? (
+          <ConfirmBar
+            title={`确认关闭 PR #${detail.localId}？`}
+            description="关闭后可随时重新打开。"
+            confirmLabel="确认关闭"
+            onConfirm={() => void closeActiveCr()}
+            onCancel={() => set(crConfirmCloseAtom, false)}
+          />
+        ) : null}
       </Box>
 
       <Tabs
@@ -405,6 +462,60 @@ export function ChangeRequestDetailView() {
 
             <Box border radius="md" padding="sm" background="card">
               <KeyValue label="PR 属性" items={metaItems} />
+            </Box>
+
+            <Box border radius="md" padding="sm" background="muted" gap="xs">
+              <Row justify="between" align="center" gap="xs">
+                <Text size="xs" weight="semibold">
+                  {`CI 检查与分支流水线${ciChecks.length > 0 ? ` (${ciChecks.length})` : ''}`}
+                </Text>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  icon="refresh"
+                  disabled={branchRunsLoading}
+                  onPress={() => void loadBranchRunsForCr(detail.sourceBranch)}
+                >
+                  检查分支流水线
+                </Button>
+              </Row>
+              {ciChecks.map((ck) => {
+                const cTone =
+                  /SUCCESS/i.test(ck.conclusion ?? ck.status)
+                    ? 'success'
+                    : /FAIL|ERROR/i.test(ck.conclusion ?? ck.status)
+                      ? 'danger'
+                      : 'accent'
+                return (
+                  <Row key={ck.id} justify="between" align="center" gap="xs">
+                    <Text size="xs" truncate>{ck.name}</Text>
+                    <Badge tone={cTone}>{ck.conclusion ?? ck.status}</Badge>
+                  </Row>
+                )
+              })}
+              {branchRuns.map((run) => {
+                const meta = getFlowStatusMeta(run.status)
+                const name = run.pipelineName || `流水线 ${run.pipelineId}`
+                return (
+                  <Row key={`${run.pipelineId}:${run.runId}`} justify="between" align="center" gap="xs">
+                    <Row gap="xs" align="center" wrap>
+                      <Badge tone={meta.tone}>{meta.label}</Badge>
+                      <Text size="xs" truncate>{`${name} #${run.runId}`}</Text>
+                    </Row>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onPress={() => {
+                        closeChangeRequestDetail()
+                        setActiveModule('pipelines')
+                        void openPipelineRunDetail(run.pipelineId, run.runId, name)
+                      }}
+                    >
+                      查看运行
+                    </Button>
+                  </Row>
+                )
+              })}
             </Box>
 
             {detail.reviewers.length > 0 ? (
@@ -546,6 +657,18 @@ export function ChangeRequestDetailView() {
 
         <Tab value="diffs" label={diffsLabel}>
           <Stack gap="xs">
+            {detail.diffs.length > 0 ? (
+              <Row justify="end">
+                <Button
+                  size="xs"
+                  variant="outline"
+                  icon="download"
+                  onPress={() => void exportCrPatchFile(detail)}
+                >
+                  导出 Patch
+                </Button>
+              </Row>
+            ) : null}
             {detail.diffsError ? (
               <Callout tone="warning" title="无法加载代码 Diff" icon="warning">
                 {detail.diffsError}
@@ -597,19 +720,86 @@ export function ChangeRequestDetailView() {
                   defaultOpen={idx === 0}
                 >
                   <Stack gap="xs">
-                    <Row justify="between" align="center" gap="xs">
+                    <Row justify="between" align="center" gap="xs" wrap>
                       <Text size="xs" muted truncate>
                         {file.truncated ? '该文件 Diff 已截断' : filePath}
                       </Text>
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        icon="copy"
-                        onPress={() => void copyTextWithFeedback(filePath, `路径：${filePath}`)}
-                      >
-                        复制路径
-                      </Button>
+                      <Row gap="xs" wrap>
+                        {focusedWorkspaceId && !file.deletedFile ? (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            icon="file"
+                            onPress={() => void openFileInOrca(focusedWorkspaceId, filePath)}
+                          >
+                            在编辑器打开
+                          </Button>
+                        ) : null}
+                        {detail.latestPatchSetBizId ? (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            icon="edit"
+                            onPress={() =>
+                              set(crInlineTargetAtom, {
+                                filePath,
+                                lineNumber: '1',
+                                content: ''
+                              })
+                            }
+                          >
+                            行内评论
+                          </Button>
+                        ) : null}
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          icon="copy"
+                          onPress={() => void copyTextWithFeedback(filePath, `路径：${filePath}`)}
+                        >
+                          复制路径
+                        </Button>
+                      </Row>
                     </Row>
+                    {inlineTarget && inlineTarget.filePath === filePath ? (
+                      <Box border="accent" radius="md" padding="xs" background="muted" gap="xs">
+                        <Input
+                          label="行号"
+                          value={inlineTarget.lineNumber}
+                          disabled={inlineSubmitting}
+                          onChange={(val) =>
+                            set(crInlineTargetAtom, { ...inlineTarget, lineNumber: val })
+                          }
+                        />
+                        <Textarea
+                          label="行内评论内容"
+                          rows={2}
+                          value={inlineTarget.content}
+                          disabled={inlineSubmitting}
+                          onChange={(val) =>
+                            set(crInlineTargetAtom, { ...inlineTarget, content: val })
+                          }
+                        />
+                        <Row gap="xs">
+                          <Button
+                            size="xs"
+                            variant="solid"
+                            tone="accent"
+                            disabled={inlineSubmitting || !inlineTarget.content.trim()}
+                            onPress={() => void submitCrInlineComment()}
+                          >
+                            提交行内评论
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            onPress={() => set(crInlineTargetAtom, null)}
+                          >
+                            取消
+                          </Button>
+                        </Row>
+                      </Box>
+                    ) : null}
                     {file.diff ? (
                       <CodeView code={file.diff} language="diff" wrap maxHeight="md" />
                     ) : (
@@ -626,11 +816,26 @@ export function ChangeRequestDetailView() {
 
         <Tab value="comments" label={commentsLabel}>
           <Stack gap="xs">
-            {open && unresolvedComments.length > 0 ? (
-              <Row justify="between" align="center" gap="xs">
-                <Text size="xs" muted>
-                  {`${unresolvedComments.length} 条未解决评审意见`}
-                </Text>
+            <Row justify="between" align="center" gap="xs" wrap>
+              <Row gap="xs">
+                <Button
+                  size="xs"
+                  variant={commentFilter === 'all' ? 'solid' : 'ghost'}
+                  tone={commentFilter === 'all' ? 'accent' : 'neutral'}
+                  onPress={() => set(crCommentFilterAtom, 'all')}
+                >
+                  {`全部 (${detail.comments.length})`}
+                </Button>
+                <Button
+                  size="xs"
+                  variant={commentFilter === 'unresolved' ? 'solid' : 'ghost'}
+                  tone={commentFilter === 'unresolved' ? 'accent' : 'neutral'}
+                  onPress={() => set(crCommentFilterAtom, 'unresolved')}
+                >
+                  {`仅未解决 (${unresolvedComments.length})`}
+                </Button>
+              </Row>
+              {open && unresolvedComments.length > 0 ? (
                 <Button
                   size="xs"
                   variant="outline"
@@ -639,19 +844,19 @@ export function ChangeRequestDetailView() {
                 >
                   让 Agent 修复未解决意见
                 </Button>
-              </Row>
-            ) : null}
+              ) : null}
+            </Row>
             {detail.commentsError ? (
               <Callout tone="warning" title="评论加载失败" icon="warning">
                 {detail.commentsError}
               </Callout>
             ) : null}
-            {!detail.commentsError && detail.comments.length === 0 ? (
+            {!detail.commentsError && visibleComments.length === 0 ? (
               <Text size="sm" muted>
                 暂无评论
               </Text>
             ) : null}
-            {detail.comments.map((c) => (
+            {visibleComments.map((c) => (
               <Box key={c.id} border radius="md" padding="sm" background="card" gap="xs">
                 <Row justify="between" align="center" gap="xs">
                   <Row gap="xs" align="center" wrap>
@@ -674,12 +879,42 @@ export function ChangeRequestDetailView() {
                   ) : null}
                 </Row>
                 <Markdown content={c.content || '（空评论）'} />
+                <Row gap="xs" wrap>
+                  {c.commentType === 'INLINE_COMMENT' && c.filePath && focusedWorkspaceId ? (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      icon="file"
+                      onPress={() => void openFileInOrca(focusedWorkspaceId, c.filePath!)}
+                    >
+                      在编辑器打开
+                    </Button>
+                  ) : null}
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    onPress={() => void toggleCrCommentResolved(c.id, !c.resolved)}
+                  >
+                    {c.resolved ? '重新打开' : '标记已解决'}
+                  </Button>
+                </Row>
               </Box>
             ))}
 
             <Separator />
 
-            <Heading level={3}>发表评论</Heading>
+            <Row justify="between" align="center" gap="xs">
+              <Heading level={3}>发表评论</Heading>
+              <Button
+                size="xs"
+                variant="outline"
+                icon="bot"
+                disabled={terminalReviewBusy}
+                onPress={() => void loadAgentReviewFromTerminal()}
+              >
+                从 Agent 终端回填
+              </Button>
+            </Row>
             {commentError ? (
               <Callout tone="danger" title="发表评论失败" icon="error">
                 {commentError}

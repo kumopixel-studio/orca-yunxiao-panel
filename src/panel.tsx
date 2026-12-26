@@ -5,6 +5,7 @@ import {
   Heading,
   IconButton,
   on,
+  plugin,
   read,
   Row,
   set,
@@ -24,22 +25,31 @@ import {
   createCrOpenAtom,
   ensureCodeupLoaded,
   openCreateChangeRequest,
+  openCreatePrForCurrentBranch,
   refreshCodeup,
-  resetCodeupLifecycle
+  resetCodeupLifecycle,
+  scheduleCodeupRepoRematch
 } from './codeup-state'
+import { AutomationsView } from './components/AutomationsView'
+import { BatchDispatchView } from './components/BatchDispatchView'
 import { ChangeRequestDetailView } from './components/ChangeRequestDetailView'
 import { CodeupView } from './components/CodeupView'
 import { ConnectView } from './components/ConnectView'
 import { CreateChangeRequestView } from './components/CreateChangeRequestView'
 import { CreateWorkitemView } from './components/CreateWorkitemView'
+import { DiagnosticsView } from './components/DiagnosticsView'
 import { FilterToolbar } from './components/FilterToolbar'
 import { FlowView } from './components/FlowView'
+import { FocusView } from './components/FocusView'
 import { PipelineRunDetailView } from './components/PipelineRunDetailView'
+import { ProfilesView } from './components/ProfilesView'
+import { ReportView } from './components/ReportView'
 import { ConfirmBar, FeedbackBanner } from './components/shared'
 import { WorkItemDetailView } from './components/WorkItemDetailView'
 import { WorkItemListView } from './components/WorkItemListView'
 import { WorkspaceComposerView } from './components/WorkspaceComposerView'
 import { WorkspaceContextBar } from './components/WorkspaceContextBar'
+import { focusLoadingAtom, loadFocusInbox, openToolView } from './focus-state'
 import {
   activeRunKeyAtom,
   clearFlowState,
@@ -55,6 +65,7 @@ import {
 } from './flow-state'
 import {
   accountMenuOpenAtom,
+  activeToolViewAtom,
   activeWorkitemIdAtom,
   bootingAtom,
   bootstrap,
@@ -64,11 +75,13 @@ import {
   currentUserAtom,
   disconnect,
   disposeRuntimeLifecycle,
+  handleAgentStatusEvent,
   handleWorkspaceChangedEvent,
   listLoadingAtom,
   needsReauthAtom,
   normalizePrefs,
   openCreateWorkitem,
+  openDetail,
   openReauth,
   orgIdInputAtom,
   prefsAtom,
@@ -76,8 +89,10 @@ import {
   refreshOrcaState,
   resetRuntimeLifecycle,
   setActiveModule,
+  showFeedback,
   subscribeSettingsChanges,
-  workspaceComposerTargetAtom
+  workspaceComposerTargetAtom,
+  workspaceLinksAtom
 } from './panel-state'
 import { MODULE_LABELS, type PanelModule } from './protocol'
 
@@ -85,7 +100,9 @@ let panelVisibleAtom: ReadonlyAtom<boolean> | null = null
 
 function switchModule(mod: PanelModule): void {
   setActiveModule(mod)
-  if (mod === 'pr') {
+  if (mod === 'focus') {
+    void loadFocusInbox()
+  } else if (mod === 'pr') {
     void ensureCodeupLoaded()
   } else if (mod === 'pipelines') {
     void ensureFlowLoaded()
@@ -115,19 +132,54 @@ export function setup(ctx: PanelContext): () => void {
         set(codeupFocusedBranchAtom, branch)
         set(flowFocusedBranchAtom, branch)
       }
+      scheduleCodeupRepoRematch()
     }),
     on('workspace.created', () => {
       if (!ctx.signal.aborted && read(configuredAtom)) void refreshOrcaState()
     }),
     on('workspace.removed', () => {
       if (!ctx.signal.aborted && read(configuredAtom)) void refreshOrcaState()
+    }),
+    on('agent.status.changed', (payload) => {
+      if (ctx.signal.aborted) return
+      handleAgentStatusEvent(payload)
+    }),
+    plugin.on('yunxiao.command', ({ commandId }) => {
+      if (ctx.signal.aborted || !read(configuredAtom)) return
+      if (commandId === 'yunxiao.showStatusSummary') {
+        switchModule('focus')
+      } else if (commandId === 'yunxiao.generateReport') {
+        openToolView('report')
+      } else if (commandId === 'yunxiao.createPrFromCurrentBranch') {
+        const branch = read(codeupFocusedBranchAtom)
+        if (branch) openCreatePrForCurrentBranch(branch)
+        else openCreateChangeRequest()
+      } else if (commandId === 'yunxiao.triggerMatchedPipeline') {
+        switchModule('pipelines')
+        set(flowTriggerOpenAtom, true)
+      } else if (commandId === 'yunxiao.openCurrentWorkitem') {
+        const links = read(workspaceLinksAtom)
+        const firstId = Object.keys(links)[0]
+        if (firstId) {
+          setActiveModule('workitems')
+          void openDetail(firstId)
+        }
+      }
+    }),
+    plugin.on('yunxiao.pipelineDone', ({ pipelineName, runId, status }) => {
+      if (ctx.signal.aborted) return
+      showFeedback(
+        status.toUpperCase() === 'SUCCESS' ? 'success' : 'error',
+        `流水线 ${pipelineName} #${runId} 已结束：${status}`
+      )
     })
   )
 
   void bootstrap(ctx).then(() => {
     if (ctx.signal.aborted || !read(configuredAtom)) return
     const mod = normalizePrefs(read(prefsAtom)).activeModule
-    if (mod === 'pr') void ensureCodeupLoaded()
+    if (mod === 'focus') void loadFocusInbox()
+    else if (mod === 'pr') void ensureCodeupLoaded()
     else if (mod === 'pipelines') void ensureFlowLoaded()
   })
 
@@ -158,12 +210,14 @@ export default function Panel() {
   const orgId = read(orgIdInputAtom)
   const prefs = normalizePrefs(read(prefsAtom))
   const listLoading = read(listLoadingAtom)
+  const focusLoading = read(focusLoadingAtom)
   const codeupLoading = read(codeupListLoadingAtom)
   const flowPipelines = read(flowPipelinesAtom)
   const flowLoading = read(flowPipelinesLoadingAtom) || read(flowRunsLoadingAtom)
   const flowTriggerOpen = read(flowTriggerOpenAtom)
   const accountMenuOpen = read(accountMenuOpenAtom)
   const confirmDisconnect = read(confirmDisconnectAtom)
+  const activeToolView = read(activeToolViewAtom)
 
   if (booting) {
     return (
@@ -176,6 +230,47 @@ export default function Panel() {
 
   if (!configured || needsReauth) {
     return <ConnectView />
+  }
+
+  if (activeToolView === 'diagnostics') {
+    return (
+      <Stack gap="sm">
+        <FeedbackBanner />
+        <DiagnosticsView />
+      </Stack>
+    )
+  }
+  if (activeToolView === 'report') {
+    return (
+      <Stack gap="sm">
+        <FeedbackBanner />
+        <ReportView />
+      </Stack>
+    )
+  }
+  if (activeToolView === 'automations') {
+    return (
+      <Stack gap="sm">
+        <FeedbackBanner />
+        <AutomationsView />
+      </Stack>
+    )
+  }
+  if (activeToolView === 'profiles') {
+    return (
+      <Stack gap="sm">
+        <FeedbackBanner />
+        <ProfilesView />
+      </Stack>
+    )
+  }
+  if (activeToolView === 'batch') {
+    return (
+      <Stack gap="sm">
+        <FeedbackBanner />
+        <BatchDispatchView />
+      </Stack>
+    )
   }
 
   if (composerTarget) {
@@ -233,14 +328,17 @@ export default function Panel() {
   }
 
   const refreshBusy =
-    prefs.activeModule === 'workitems'
-      ? listLoading
-      : prefs.activeModule === 'pr'
-        ? codeupLoading
-        : flowLoading
+    prefs.activeModule === 'focus'
+      ? focusLoading
+      : prefs.activeModule === 'workitems'
+        ? listLoading
+        : prefs.activeModule === 'pr'
+          ? codeupLoading
+          : flowLoading
 
   const onRefresh = () => {
-    if (prefs.activeModule === 'workitems') refreshList()
+    if (prefs.activeModule === 'focus') void loadFocusInbox()
+    else if (prefs.activeModule === 'workitems') refreshList()
     else if (prefs.activeModule === 'pr') refreshCodeup()
     else refreshFlow()
   }
@@ -350,19 +448,67 @@ export default function Panel() {
               onCancel={() => set(confirmDisconnectAtom, false)}
             />
           ) : (
-            <Row gap="xs" wrap align="center">
-              <Button size="xs" variant="outline" onPress={openReauth}>
-                更换令牌
-              </Button>
-              <Button
-                size="xs"
-                variant="outline"
-                tone="danger"
-                onPress={() => set(confirmDisconnectAtom, true)}
-              >
-                断开连接
-              </Button>
-            </Row>
+            <Stack gap="xs">
+              <Row gap="xs" wrap align="center">
+                <Button
+                  size="xs"
+                  variant="outline"
+                  icon="wrench"
+                  onPress={() => {
+                    set(accountMenuOpenAtom, false)
+                    openToolView('diagnostics')
+                  }}
+                >
+                  权限体检
+                </Button>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  icon="file-text"
+                  onPress={() => {
+                    set(accountMenuOpenAtom, false)
+                    openToolView('report')
+                  }}
+                >
+                  日报/周报
+                </Button>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  icon="calendar"
+                  onPress={() => {
+                    set(accountMenuOpenAtom, false)
+                    openToolView('automations')
+                  }}
+                >
+                  定时巡检
+                </Button>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  icon="settings"
+                  onPress={() => {
+                    set(accountMenuOpenAtom, false)
+                    openToolView('profiles')
+                  }}
+                >
+                  多组织与模板
+                </Button>
+              </Row>
+              <Row gap="xs" wrap align="center">
+                <Button size="xs" variant="outline" onPress={openReauth}>
+                  更换令牌
+                </Button>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  tone="danger"
+                  onPress={() => set(confirmDisconnectAtom, true)}
+                >
+                  断开连接
+                </Button>
+              </Row>
+            </Stack>
           )}
         </Box>
       ) : null}
@@ -376,6 +522,9 @@ export default function Panel() {
         value={prefs.activeModule}
         onChange={(value) => switchModule(value as PanelModule)}
       >
+        <Tab value="focus" label={MODULE_LABELS.focus} icon="zap">
+          <FocusView />
+        </Tab>
         <Tab value="workitems" label={MODULE_LABELS.workitems} icon="layers">
           <Stack gap="sm">
             <FilterToolbar />

@@ -3,6 +3,7 @@ import {
   Box,
   Button,
   Callout,
+  Checkbox,
   Code,
   Collapsible,
   EmptyState,
@@ -21,8 +22,11 @@ import {
   type TableRow
 } from 'orca'
 import {
+  batchSelectedIdsAtom,
+  batchSelectModeAtom,
   clearAllFilters,
   copySerialNumber,
+  focusOrcaTerminal,
   getStatusTone,
   goToPage,
   groupWorkitemsByStatus,
@@ -31,9 +35,11 @@ import {
   loadProjects,
   loadWorkitems,
   normalizePrefs,
+  openBatchDispatch,
   openDetail,
   openLinkedWorkspace,
   openWorkspaceComposer,
+  orcaAgentsByWorkspaceAtom,
   pageAtom,
   paginationAtom,
   prefsAtom,
@@ -42,21 +48,31 @@ import {
   projectsLoadingAtom,
   selectedTableKeysAtom,
   setSort,
+  toggleBatchSelectItem,
   workitemsAtom,
   workspaceLinksAtom
 } from '../panel-state'
 import { ALL_COLUMNS, type ColumnKey, type LinkedWorkspace, type WorkItemSummary } from '../protocol'
+import { getAgentStateMeta } from '../state/core'
 import { ErrorCallout, LoadingBar, PaginationBar } from './shared'
 
 function WorkItemCard({
   item,
   visible,
-  linked
+  linked,
+  batchMode,
+  batchSelected
 }: {
   item: WorkItemSummary
   visible: ReadonlySet<ColumnKey>
   linked: readonly LinkedWorkspace[]
+  batchMode?: boolean
+  batchSelected?: boolean
 }) {
+  const agentsMap = read(orcaAgentsByWorkspaceAtom)
+  const primaryWsId = linked[0]?.workspaceId
+  const topAgent = primaryWsId ? (agentsMap[primaryWsId]?.[0] ?? null) : null
+  const agentMeta = topAgent ? getAgentStateMeta(topAgent.state) : null
   const showSerial = visible.has('serialNumber')
   const showSubject = visible.has('subject')
   const showStatus = visible.has('status')
@@ -80,9 +96,17 @@ function WorkItemCard({
     <Box key={item.id} border radius="md" padding="sm" background="card" gap="xs">
       <Row justify="between" align="center" gap="xs">
         <Row gap="xs" align="center" wrap>
+          {batchMode ? (
+            <Checkbox
+              label={`选择 ${item.serialNumber}`}
+              checked={Boolean(batchSelected)}
+              onChange={() => toggleBatchSelectItem(item.id)}
+            />
+          ) : null}
           {showSerial ? <Code>{item.serialNumber}</Code> : null}
           {showStatus ? <Badge tone={getStatusTone(item.statusName)}>{item.statusName}</Badge> : null}
           {showType && item.workitemTypeName ? <Badge tone="neutral">{item.workitemTypeName}</Badge> : null}
+          {agentMeta ? <Badge tone={agentMeta.tone}>{agentMeta.label}</Badge> : null}
         </Row>
         <Row gap="xs" align="center">
           <IconButton
@@ -148,6 +172,16 @@ function WorkItemCard({
             {`打开工作区: ${linked[0].name}`}
           </Button>
           {linked.length > 1 ? <Badge tone="accent">{`+${linked.length - 1}`}</Badge> : null}
+          {topAgent?.terminalId ? (
+            <IconButton
+              icon="terminal"
+              label={`聚焦终端 ${item.serialNumber}`}
+              tooltip="聚焦 Agent 终端"
+              variant="ghost"
+              size="xs"
+              onPress={() => void focusOrcaTerminal(topAgent.terminalId!)}
+            />
+          ) : null}
           <IconButton
             icon="bot"
             label={`在工作区启动 Agent ${item.serialNumber}`}
@@ -201,11 +235,16 @@ export function WorkItemListView() {
   const error = read(listErrorAtom)
   const selectedKeys = read(selectedTableKeysAtom)
   const workspaceLinks = read(workspaceLinksAtom)
+  const batchMode = read(batchSelectModeAtom)
+  const batchSelectedIds = read(batchSelectedIdsAtom)
 
   const visibleSet = new Set<ColumnKey>(prefs.visibleColumns)
   const displayedItems = prefs.onlyWithWorkspace
     ? items.filter((item) => (workspaceLinks[item.id]?.length ?? 0) > 0)
     : items
+  const extraLinkedCount = Object.keys(workspaceLinks).filter(
+    (wiId) => !items.some((item) => item.id === wiId)
+  ).length
   const hasActiveFilters =
     prefs.preset !== 'all' ||
     Boolean(prefs.sprintId) ||
@@ -278,8 +317,35 @@ export function WorkItemListView() {
 
       {prefs.onlyWithWorkspace && items.length > 0 ? (
         <Text size="xs" muted>
-          {`当前页已筛选出 ${displayedItems.length} / ${items.length} 条已关联工作区`}
+          {`当前页已筛选出 ${displayedItems.length} / ${items.length} 条已关联工作区${extraLinkedCount > 0 ? `（另有 ${extraLinkedCount} 条历史关联在其他页/项目，可在「聚焦」页查看）` : ''}`}
         </Text>
+      ) : null}
+
+      {prefs.viewMode === 'list' && displayedItems.length > 1 ? (
+        <Row justify="between" align="center" gap="xs">
+          <Button
+            size="xs"
+            variant={batchMode ? 'outline' : 'ghost'}
+            icon="rocket"
+            onPress={() => {
+              const next = !batchMode
+              set(batchSelectModeAtom, next)
+              if (!next) set(batchSelectedIdsAtom, [])
+            }}
+          >
+            {batchMode ? '退出批量选择' : '批量派发'}
+          </Button>
+          {batchMode && batchSelectedIds.length > 0 ? (
+            <Button
+              size="xs"
+              variant="solid"
+              tone="accent"
+              onPress={openBatchDispatch}
+            >
+              {`派发选中 (${batchSelectedIds.length})`}
+            </Button>
+          ) : null}
+        </Row>
       ) : null}
 
       {loading && items.length === 0 ? (
@@ -320,6 +386,8 @@ export function WorkItemListView() {
               item={item}
               visible={visibleSet}
               linked={workspaceLinks[item.id] ?? []}
+              batchMode={batchMode}
+              batchSelected={batchSelectedIds.includes(item.id)}
             />
           ))}
         </Stack>

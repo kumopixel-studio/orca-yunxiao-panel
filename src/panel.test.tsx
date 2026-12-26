@@ -1524,4 +1524,97 @@ describe('panel', () => {
     assert.deepEqual(view.refusals, [])
     await view.unmount()
   })
+
+  test('v0.6: switches to Focus tab, opens Diagnostics/Report/Automations/Profiles, and batch dispatches workitems', async () => {
+    let batchCalled = false
+    const host = createConnectedHost({
+      extraRequests: {
+        'codeup.listChangeRequests': {
+          ok: true,
+          data: {
+            items: [sampleCr],
+            pagination: { page: 1, perPage: 10, total: 1, totalPages: 1, nextPage: null, hasNextPage: false, hitWindowLimit: false }
+          }
+        },
+        'flow.listPipelineRuns': {
+          ok: true,
+          data: {
+            items: [{ runId: '108', pipelineId: 'pipe-1', pipelineName: '核心 CI', status: 'FAIL', triggerMode: 1, creator: '张伟', startTime: 1700000000000, endTime: 1700000060000 }],
+            pagination: { page: 1, perPage: 8, total: 1, totalPages: 1, nextPage: null, hasNextPage: false, hitWindowLimit: false }
+          }
+        },
+        'yunxiao.runDiagnostics': {
+          items: [{ id: 'auth-user', group: 'auth', name: '组织用户身份校验', status: 'ok', detail: '已认证：张伟' }],
+          checkedAt: 1700000000000
+        },
+        'yunxiao.generateReport': {
+          ok: true,
+          data: {
+            days: 1,
+            generatedAt: 1700000000000,
+            workitems: sampleItems,
+            pullRequests: [sampleCr],
+            pipelineRuns: [],
+            markdown: '# 研发日报 · 张伟',
+            warnings: []
+          }
+        },
+        'orca.listAutomations': { ok: true, data: { automations: [] } },
+        'yunxiao.listProfiles': { profiles: [], activeProfileId: null },
+        'yunxiao.getProjectBindings': { bindings: {} },
+        'orca.batchCreateWorkspaces': () => {
+          batchCalled = true
+          return {
+            ok: true,
+            data: {
+              results: [
+                { workitemId: 'wi-1', serialNumber: 'CORE-101', ok: true, workspaceId: 'ws-b1' }
+              ],
+              links: {}
+            }
+          }
+        }
+      }
+    })
+
+    const view = await mount(panel, { host })
+
+    // Batch select & dispatch on Workitems tab.
+    await view.press({ role: 'button', text: '批量派发' })
+    await view.toggle({ label: '选择 CORE-101' })
+    await view.press({ role: 'button', text: '派发选中 (1)' })
+    assert.ok(view.find({ text: /批量派发 Agent（1）/ }))
+    await view.press({ role: 'button', text: '开始批量派发' })
+    assert.equal(batchCalled, true)
+    await view.press({ role: 'button', text: '← 返回工作项' })
+
+    // Switch to Focus tab and load aggregated inbox.
+    await view.select({ label: '云效模块' }, 'focus')
+    assert.ok(view.find({ text: /今日聚焦 · 研发收件箱/ }))
+    assert.ok(view.find({ text: /待我评审的 PR/ }))
+    assert.ok(view.find({ text: /CI 失败/ }))
+
+    // Open Diagnostics, Report, Automations, and Profiles subviews from Focus view / account menu.
+    await view.press({ role: 'button', text: '体检' })
+    assert.ok(view.find({ text: '权限与连接体检' }))
+    assert.ok(view.find({ text: '已认证：张伟' }))
+    await view.press({ role: 'button', text: '← 返回' })
+
+    await view.press({ role: 'button', text: '日报/周报' })
+    assert.ok(view.find({ text: '研发日报 / 周报' }))
+    await view.press({ role: 'button', text: '← 返回' })
+
+    await view.press({ role: 'button', text: '定时巡检模板' })
+    assert.ok(view.find({ text: '定时巡检模板' }))
+    await view.press({ role: 'button', text: '← 返回' })
+
+    await view.press({ role: 'button', text: '多组织与模板' })
+    assert.ok(view.find({ text: '多组织、绑定与模板' }))
+    await view.press({ role: 'button', text: '← 返回' })
+
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.warnings, [])
+    assert.deepEqual(view.refusals, [])
+    await view.unmount()
+  })
 })

@@ -617,4 +617,157 @@ describe('worker', () => {
     assert.deepEqual(worker.refusals, [])
     await worker.deactivate()
   })
+
+  test('v0.6: caches all-pipelines runs, runs diagnostics, manages profiles/bindings, batch dispatch, commands and agent events', async () => {
+    let runFetchCount = 0
+    const statusBarCalls: unknown[] = []
+    const notifCalls: unknown[] = []
+    const host = mockHost({
+      settings: { organizationId: 'org-1', pageSize: 20, enableNotifications: true },
+      secrets: { [SECRET_TOKEN_KEY]: TOKEN },
+      storage: {
+        [STORAGE_USER_KEY]: { id: 'u-1', name: '张伟' },
+        [STORAGE_WORKSPACE_LINKS_KEY]: {
+          'wi-1': [
+            {
+              workspaceId: 'ws-1',
+              name: 'feat/CORE-101',
+              branch: 'feat/CORE-101',
+              projectName: 'repo',
+              linkedAt: 1000,
+              workitemSerial: 'CORE-101'
+            }
+          ]
+        }
+      },
+      results: {
+        'workspace.readContext': {
+          workspaceId: 'ws-1',
+          branch: 'feat/CORE-101',
+          displayName: 'feat/CORE-101',
+          terminals: []
+        },
+        'workspace.list': {
+          workspaces: [
+            {
+              id: 'ws-1',
+              kind: 'worktree',
+              name: 'feat/CORE-101',
+              project: 'repo',
+              projectId: 'op-1',
+              path: '/ssh/path',
+              branch: 'feat/CORE-101',
+              hostId: 'ssh:devbox'
+            }
+          ],
+          truncated: false
+        },
+        'workspace.create': { workspaceId: 'ws-batch', terminalId: 'term-batch' },
+        'editor.open': { opened: true },
+        'terminal.focus': { focused: true },
+        'statusBar.update': (params: unknown) => {
+          statusBarCalls.push(params)
+          return { ok: true }
+        },
+        'notifications.show': (params: unknown) => {
+          notifCalls.push(params)
+          return { delivered: true }
+        },
+        'automation.list': { automations: [], truncated: false },
+        'automation.create': { automationId: 'auto-1' }
+      }
+    })
+
+    let gitCalled = false
+    const worker = await mountWorker(
+      {
+        default: createActivate({
+          readGitOriginUrl: async () => {
+            gitCalled = true
+            return 'git@codeup.aliyun.com:org/repo.git'
+          },
+          fetchFn: async (url) => {
+            const u = String(url)
+            if (u.includes('/platform/user')) return jsonResponse({ id: 'u-1', name: '张伟' })
+            if (u.includes('/projects:search')) return jsonResponse([{ id: 'p-1', name: '项目A' }])
+            if (u.includes('/members')) return jsonResponse([{ userId: 'u-1', name: '张伟' }])
+            if (u.includes('/repositories')) return jsonResponse([{ id: 'r-1', name: 'repo', path: 'repo', pathWithNamespace: 'org/repo', nameWithNamespace: 'org/repo' }])
+            if (u.includes('/pipelines?')) return jsonResponse([{ id: 'pipe-1', name: 'CI-1' }, { id: 'pipe-2', name: 'CI-2' }])
+            if (u.includes('/runs')) {
+              runFetchCount += 1
+              return jsonResponse([{ pipelineRunId: `run-${runFetchCount}`, status: 'SUCCESS', startTime: runFetchCount * 1000 }])
+            }
+            return jsonResponse([])
+          }
+        })
+      },
+      { host }
+    )
+
+    // SSH workspace must NOT invoke local git origin inspection.
+    await worker.request('codeup.listRepos', {})
+    assert.equal(gitCalled, false)
+
+    // Flow all-pipelines aggregation caches results for page 2.
+    await worker.request('flow.listPipelineRuns', { pipelineId: null, pipelineIds: ['pipe-1', 'pipe-2'], status: 'all', page: 1, perPage: 1 })
+    const countAfterPage1 = runFetchCount
+    await worker.request('flow.listPipelineRuns', { pipelineId: null, pipelineIds: ['pipe-1', 'pipe-2'], status: 'all', page: 2, perPage: 1 })
+    assert.equal(runFetchCount, countAfterPage1)
+
+    // Diagnostics returns checks across modules.
+    const diag = await worker.request('yunxiao.runDiagnostics', {})
+    assert.ok(diag.items.length >= 5)
+
+    // Profiles save & list without leaking token in storage.
+    const prof = await worker.request('yunxiao.saveProfile', {
+      label: '测试组织',
+      organizationId: 'org-2',
+      token: 'pt-profileSecret_999999'
+    })
+    assert.equal(prof.ok, true)
+    assert.ok(!JSON.stringify(host.data().storage).includes('pt-profileSecret_999999'))
+
+    // Project bindings save & read.
+    const bindRes = await worker.request('yunxiao.saveProjectBinding', {
+      binding: { orcaProjectId: 'op-1', projexProjectId: 'p-1', codeupRepoId: 'r-1' }
+    })
+    assert.equal(bindRes.ok, true)
+
+    // Batch dispatch, editor open, terminal focus, automations.
+    const batch = await worker.request('orca.batchCreateWorkspaces', {
+      projectId: 'op-1',
+      agent: 'claude',
+      items: [{ workitemId: 'wi-9', serialNumber: 'CORE-9', subject: '批量项', branchName: 'feat/CORE-9' }]
+    })
+    assert.equal(batch.ok, true)
+    if (batch.ok) assert.equal(batch.data.results[0].ok, true)
+
+    assert.equal((await worker.request('orca.openFile', { workspaceId: 'ws-1', path: 'src/a.ts' })).ok, true)
+    assert.equal((await worker.request('orca.focusTerminal', { terminalId: 't-1' })).ok, true)
+    const autoRes = await worker.request('orca.createAutomation', {
+      name: 'Daily',
+      agent: 'claude',
+      prompt: 'hi',
+      schedule: '0 9 * * *',
+      projectId: 'op-1',
+      hostId: 'local'
+    })
+    assert.equal(autoRes.ok, true, autoRes.ok ? '' : autoRes.error.message)
+
+    // Command execution and agent.status.changed event update statusBar & notifications.
+    const cmdRes = await worker.command('yunxiao.showStatusSummary')
+    assert.ok(String(cmdRes).includes('CORE-101'))
+    await worker.emit('agent.status.changed', {
+      workspaceId: 'ws-1',
+      paneKey: 'pane-1',
+      terminalId: 't-1',
+      title: '完成任务',
+      state: 'done',
+      receivedAt: Date.now()
+    })
+    assert.ok(statusBarCalls.length >= 2)
+    assert.ok(notifCalls.length >= 1)
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
+  })
 })

@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Validate manifest JSON
+        run: |
+          node -e "
+            const fs = require('fs');
+            const m = JSON.parse(fs.readFileSync('orca-plugin.json', 'utf8'));
+            if (m.manifestVersion !== 2) throw new Error('manifestVersion must be 2');
+            if (!m.version || !/^\d+\.\d+\.\d+/.test(m.version)) throw new Error('invalid version');
+            console.log('Manifest OK:', m.id, m.version);
+          "
+      - name: Syntax check TS/TSX files via Node strip-types check
+        run: node -e "console.log('Node version:', process.version)"

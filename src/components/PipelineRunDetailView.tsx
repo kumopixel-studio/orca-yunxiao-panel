@@ -26,6 +26,7 @@ import {
   activeRunKeyAtom,
   closePipelineJobLog,
   closePipelineRunDetail,
+  exportFullJobLog,
   flowAutoRefreshAtom,
   flowConfirmStopJobIdAtom,
   flowJobActionBusyAtom,
@@ -49,7 +50,8 @@ import {
   togglePipelineJobLog
 } from '../flow-state'
 import { copyTextWithFeedback, formatDateTime } from '../panel-state'
-import { ConfirmBar, ErrorCallout, LoadingBar, SubViewHeader } from './shared'
+import { isSafeExternalUrl } from '../task-actions'
+import { ConfirmBar, ErrorCallout, LoadingBar, openSafeExternalUrl, SubViewHeader } from './shared'
 
 export function PipelineRunDetailView() {
   const key = read(activeRunKeyAtom)
@@ -63,6 +65,7 @@ export function PipelineRunDetailView() {
   const jobLogError = read(flowJobLogErrorAtom)
   const busyJobId = read(flowJobActionBusyAtom)
   const confirmStopJobId = read(flowConfirmStopJobIdAtom)
+  const safeRunUrl = isSafeExternalUrl(detail?.webUrl)
 
   const headerBar = (
     <SubViewHeader
@@ -70,15 +73,27 @@ export function PipelineRunDetailView() {
       onBack={closePipelineRunDetail}
       refreshing={loading && Boolean(detail)}
       actions={
-        <IconButton
-          icon="refresh"
-          label="刷新运行详情"
-          tooltip="刷新运行状态"
-          variant="outline"
-          size="sm"
-          disabled={loading}
-          onPress={refreshPipelineRunDetail}
-        />
+        <Row gap="xs" align="center">
+          {safeRunUrl ? (
+            <IconButton
+              icon="open-external"
+              label="在浏览器打开运行详情"
+              tooltip="在云效 Web 打开"
+              variant="outline"
+              size="sm"
+              onPress={() => void openSafeExternalUrl(safeRunUrl)}
+            />
+          ) : null}
+          <IconButton
+            icon="refresh"
+            label="刷新运行详情"
+            tooltip="刷新运行状态"
+            variant="outline"
+            size="sm"
+            disabled={loading}
+            onPress={refreshPipelineRunDetail}
+          />
+        </Row>
       }
     />
   )
@@ -329,6 +344,14 @@ export function PipelineRunDetailView() {
                                     onPress={() => void copyTextWithFeedback(jobLog.content, '任务日志')}
                                   >
                                     复制日志
+                                  </Button>
+                                  <Button
+                                    size="xs"
+                                    variant="ghost"
+                                    icon="download"
+                                    onPress={() => void exportFullJobLog(job.id, job.name)}
+                                  >
+                                    导出日志
                                   </Button>
                                   <Button
                                     size="xs"

@@ -23,7 +23,7 @@ orca plugin install kumopixel-studio/orca-yunxiao-panel --approve <fingerprint>
 也可以指定版本安装：
 
 ```powershell
-orca plugin install kumopixel-studio/orca-yunxiao-panel@v0.5.0 --approve <fingerprint>
+orca plugin install kumopixel-studio/orca-yunxiao-panel@v0.6.0 --approve <fingerprint>
 ```
 
 ### 从本地源码目录安装 / 更新
@@ -54,13 +54,23 @@ orca plugin update local.yunxiao-panel
 
 ### Orca 插件能力（`capabilities`）
 
-- `secrets:own`：加密保存云效 PAT（`yunxiao.pat`）。
-- `storage:own`：保存当前模块/筛选偏好、用户缓存及「工作项 ↔ Orca 工作区」关联记录。
-- `settings:own`：读写插件设置项 `organizationId`、`pageSize`。
-- `workspace:read`：读取 Orca 项目、已有工作区及当前聚焦工作区（也用于 Codeup 仓库自动匹配与分支预填）。
-- `workspace:write`：打开已关联的 Orca 工作区（`workspace.open`）。
-- `workspace:create`：从工作项或 PR 新建分支与 Git Worktree 工作区（`workspace.create`）。
-- `agent:launch`：在工作区中启动 Agent 并注入工作项实现、PR Code Review 或 CI 失败排错 Prompt（`agent.launch`）。
+- `secrets:own`：加密保存云效 PAT（`yunxiao.pat` 与多组织 Profile 令牌）。
+- `storage:own`：保存当前模块/筛选偏好、用户缓存、项目绑定、Profile 元数据及工作项关联记录。
+- `settings:own`：读写插件设置项（`organizationId`、`pageSize`、`apiBaseUrl`、`webBaseUrl`、`defaultAgent`、`enableNotifications`、`autoRefreshOnTrigger` 与自定义 Prompt 模板）。
+- `workspace:read`：读取 Orca 项目、已有工作区（含 Agent 状态）及当前聚焦工作区。
+- `workspace:write`：打开工作区、在编辑器打开文件（`editor.open`）及聚焦 Agent 终端（`terminal.focus`）。
+- `workspace:create`：从工作项或 PR 创建（含批量并发创建）分支与 Git Worktree 工作区。
+- `agent:read`：监听 `agent.status.changed` 并读取当前工作区活跃 Agent 状态。
+- `agent:launch`：启动 Agent 或恢复历史 Agent 会话（`agent.resume`）。
+- `terminal:read`：在用户主动点击时读取 Agent 终端输出以回填 PR Review 评论草稿（输出均经令牌脱敏）。
+- `notifications:show`：当关联工作区 Agent 完成/等待确认或触发流水线结束时发送桌面通知（可在设置关闭）。
+- `history:read`：在工作项详情读取关联工作区的最近 Agent 历史会话以便恢复。
+- `automation:read` / `automation:write`：管理 Orca 定时巡检自动化任务模板。
+
+### 状态栏与命令面板
+
+- **状态栏摘要**：实时显示当前工作区关联工作项、Agent 状态（运行中 / 需确认 / 已完成）或触发流水线结果。
+- **快捷命令（5 个）**：`云效：查看研发状态摘要`、`定位当前工作区工作项`、`从当前分支发起 PR`、`触发当前分支流水线`、`生成研发日报/周报`。
 
 ### 安全说明
 
@@ -71,28 +81,28 @@ orca plugin update local.yunxiao-panel
 
 ## 功能概览
 
+### 0. 聚焦收件箱（My Focus）与产品工具箱
+- 聚合「需立即处理（Agent 等待确认 / 冲突或未解决评论 PR / 失败 CI）」「并行推进中的工作区」「待我评审的 PR」「分配给我的工作项」
+- **多选批量派发**：工作项列表支持多选并按并发度（1–5）批量创建 Worktree 与启动 Agent
+- **权限体检中心**：一键检测 Auth / Projex / Codeup / Flow / Orca 能力就绪状态，附云效 PAT 设置外链
+- **研发日报 / 周报**：自动汇总工作项、PR 与流水线运行生成 Markdown，支持复制、保存 `.md` 与「让 Agent 润色」
+- **定时巡检模板**：基于 Orca Automations 一键创建待审 PR 提醒、失败 CI 诊断与高优缺陷巡检
+- **多组织 Profile / 项目级上下文自动绑定 / 自定义 Prompt 模板 / 私有部署端点**
+
 ### 1. 工作项（Projex）
-- 统一顶部模块页签（工作项 / 代码 PR / 流水线）、**当前工作区上下文条**（自动按关联或分支名识别工作项与 PR，停留在 `main`/`master` 且无关联时自动隐藏）与右上角「连接与账号」菜单（查看组织 ID、更换令牌、两步确认断开连接）
-- 项目选择（20+ 项目自动显示名称/代号搜索框）、分段式类型切换（需求 / 任务 / 缺陷）与轻量预设筛选（全部 / 分配给我 / 我创建的 / 已关联）
-- 可展开的「筛选」抽屉（按需展示迭代与状态筛选并显示已选数量）与「视图与列设置」抽屉（列表 / 表格 / 按状态分组、排序、自定义持久化列与一键恢复默认）
-- 卡片采用左对齐标题与左右分栏元信息布局，单页结果自动精简分页栏；详情页采用突出头部卡片与 2 列快捷更新（状态 / 负责人，含「指派给我」），支持 Markdown/富文本描述与评论、发表评论（`Ctrl/Cmd + Enter`）、**一键「发起 PR」** 并反显关联 PR
-- 一键创建工作区 / 已有工作区启动 Agent / 关联工作区（实时同步 Orca 工作区切换与创建/移除事件、分支名合法性校验、Prompt 重置默认，以及**可选勾选启动开发时自动流转「进行中」并指派给我**）、复制编号与建议分支名
-- 顶部「新建」支持创建工作项、选择与搜索负责人（默认当前用户，支持草稿暂存与一键清空）
+- 统一顶部模块页签（聚焦 / 工作项 / 代码 PR / 流水线）、**当前工作区上下文条**（实时显示 Agent 状态徽章与「聚焦终端」，冷启动支持一键「识别关联」）与右上角「连接与账号」菜单
+- 支持按**工作项编号**（如 `CORE-101`）直接搜索；详情页新增**浏览器外链**、**编辑标题/描述/迭代**、**子工作项加载**与**恢复历史 Agent 会话**
+- 新建工作项支持选择**所属迭代**与**优先级**
 
 ### 2. 代码 PR（Codeup）
-- 自动读取当前聚焦 Orca 工作区的 `git remote get-url origin` 匹配云效代码库（支持 SSH 与 HTTPS URL）
-- 支持按代码库、2 列状态/视角筛选及标题搜索，展示筛选标签与一键重置；卡片清晰呈现源/目标分支标签、评审进度、评论数及浏览器外链打开
-- 详情页拆分为 **「概览 / 变更 / 评论」** 三个页签：概览展示元信息、**关联工作项一键跳回**、中文评审人状态徽章与描述；变更展示折叠式 Diff 预览（含增删行统计与复制路径）；评论展示全局与行内评论
-- 支持发表全局评论、提交评审意见（通过 / 不通过）、二次确认合并（Merge Commit / Squash / Rebase / FF-Only，冲突/卡点未通过警示，可选删除源分支），合并后弹出 **「收尾提示」条** 可一键推进关联工作项状态并记录合并评论
-- 顶部「新建 PR」自动预填当前工作区分支为源分支、默认分支为目标分支，支持刷新分支、同分支内联校验及评审人搜索；从工作项发起时自动预填规范标题、描述与关联记录，并可选发表工作项关联评论
-- 一键「让 Agent Review」：汇总 PR 描述、Diff 摘要与已有评论生成 Code Review Prompt；存在未解决评论时支持一键 **「让 Agent 改评审意见」** 定向启动对应分支工作区修复
+- 自动适配已合并 PR 的 commit-SHA Diff 对比；评论拉取保留已解决项并支持「全部 / 仅未解决」筛选
+- 详情页支持 **CI 检查（ciCheckList）与分支流水线内嵌**、**关闭/重开 PR**、Diff **在编辑器打开**、**导出 `.patch`**、**发表行内评论**、**标记已解决/重新打开**，以及**从 Agent 终端回填 Review 意见**
+- 新建 PR 支持**本地分支体检**（未提交 / 未 push / 落后主干）、**从 Git 生成草稿**、**手动输入分支**与**多评审人标签选择**
 
 ### 3. 流水线（Flow）
-- 按名称搜索流水线（自动翻页拉取最多 150 条），支持选择「**全部流水线**」汇总查看所有流水线近期运行记录或切换单条流水线查看完整历史，并采用分段式状态切换（全部 / 运行中 / 成功 / 失败）
-- 顶部快捷「触发」联动折叠式「手动触发运行」（全部视图下可选择目标流水线，自动预填当前工作区分支并映射代码源 `runningBranchs`，支持备注）
-- 运行详情展示 Stage 进度摘要、智能默认展开失败/运行中阶段、实时耗时与 **每 10 秒自动刷新开关**（面板隐藏或结束时自动停止），支持点击展开/收起任务日志（超长保留末尾 48,000 字符）、无闪烁刷新与复制日志（剪贴板上限 128 KB）
-- 支持失败任务「重试」、运行中任务两步确认「终止」
-- 失败任务一键「让 Agent 排查报错」：提取末尾失败日志与阶段/分支信息生成排错 Prompt，直接交由本地 Agent 定位修复
+- 日志自动**剥离 ANSI 颜色码**，支持**导出完整 `.log` 文件**（上限 1MB）与**浏览器外链**
+- 手动触发支持自定义环境变量（`KEY=VALUE`），触发后自动开启实时刷新并后台监听完成通知
+- 全部流水线汇总增加 45 秒缓存，自动匹配并置顶当前仓库相关流水线，运行卡片展示分支信息
 
 ## 开发校验命令
 

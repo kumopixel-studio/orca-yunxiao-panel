@@ -475,4 +475,59 @@ describe('yunxiao-client', () => {
         !err.message.includes(SAMPLE_TOKEN)
     )
   })
+
+  test('buildWorkitemConditions uses serialNumber for strict issue codes and parentId filter', () => {
+    const bySerial = JSON.parse(buildWorkitemConditions({ search: 'core-101' })!)
+    assert.equal(bySerial.conditionGroups[0][0].fieldIdentifier, 'serialNumber')
+    assert.deepEqual(bySerial.conditionGroups[0][0].value, ['CORE-101'])
+
+    const byParent = JSON.parse(buildWorkitemConditions({ parentId: 'wi-parent' })!)
+    assert.equal(byParent.conditionGroups[0][0].fieldIdentifier, 'parentId')
+    assert.deepEqual(byParent.conditionGroups[0][0].value, ['wi-parent'])
+  })
+
+  test('GET transport retries on 429/503 with zero delay option and surfaces final error', async () => {
+    let calls = 0
+    const client = createYunxiaoClient({
+      retryDelayMs: 0,
+      fetchFn: async () => {
+        calls += 1
+        if (calls === 1) return jsonResponse({ errorMessage: 'rate limit' }, { status: 429 })
+        if (calls === 2) return jsonResponse({ errorMessage: 'bad gateway' }, { status: 503 })
+        return jsonResponse({ id: 'u-retry', name: '重试成功' })
+      }
+    })
+    const user = await client.getCurrentUser(SAMPLE_TOKEN)
+    assert.equal(calls, 3)
+    assert.equal(user.id, 'u-retry')
+  })
+
+  test('listChildWorkitems and extended updateWorkitem send expected payloads', async () => {
+    let putBody: Record<string, unknown> | null = null
+    const client = createYunxiaoClient({
+      fetchFn: async (_url, init) => {
+        if (init?.method === 'PUT') {
+          putBody = JSON.parse(String(init.body))
+          return jsonResponse({})
+        }
+        return jsonResponse([{ id: 'child-1', serialNumber: 'CORE-101-1', subject: '子任务' }])
+      }
+    })
+    const children = await client.listChildWorkitems('org-1', SAMPLE_TOKEN, 'p-1', 'wi-1')
+    assert.equal(children.length, 1)
+    assert.equal(children[0].id, 'child-1')
+
+    await client.updateWorkitem({
+      orgId: 'org-1',
+      token: SAMPLE_TOKEN,
+      workitemId: 'wi-1',
+      subject: '新标题',
+      description: '新描述',
+      sprint: 'sp-9'
+    })
+    assert.equal(putBody?.subject, '新标题')
+    assert.equal(putBody?.description, '新描述')
+    assert.equal(putBody?.formatType, 'MARKDOWN')
+    assert.equal(putBody?.sprint, 'sp-9')
+  })
 })

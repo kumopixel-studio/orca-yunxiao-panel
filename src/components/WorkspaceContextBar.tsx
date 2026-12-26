@@ -10,15 +10,21 @@ import {
 } from '../codeup-state'
 import {
   focusedWorkspaceIdAtom,
+  focusOrcaTerminal,
   getStatusTone,
   normalizePrLinks,
   openDetail,
+  orcaAgentsByWorkspaceAtom,
   orcaWorkspacesAtom,
   prLinksAtom,
+  resolveCurrentWorkspaceContext,
+  resolvedContextAtom,
+  resolvedContextLoadingAtom,
   setActiveModule,
   workitemsAtom,
   workspaceLinksAtom
 } from '../panel-state'
+import { getAgentStateMeta } from '../state/core'
 import type { WorkItemSummary } from '../protocol'
 import { extractSerialNumberFromText, isDefaultBranchName } from '../task-actions'
 
@@ -30,9 +36,19 @@ export function WorkspaceContextBar() {
   const prLinks = normalizePrLinks(read(prLinksAtom))
   const codeupPrs = read(codeupPrsAtom)
   const codeupFocusedBranch = read(codeupFocusedBranchAtom)
+  const agentsMap = read(orcaAgentsByWorkspaceAtom)
+  const resolvedCtx = read(resolvedContextAtom)
+  const resolvingCtx = read(resolvedContextLoadingAtom)
 
   const focusedWs = focusedId ? (workspaces.find((w) => w.id === focusedId) ?? null) : null
   const branch = focusedWs?.branch?.trim() || codeupFocusedBranch?.trim() || null
+  const activeAgents = focusedId ? (agentsMap[focusedId] ?? []) : []
+  const primaryAgent = activeAgents[0] ?? null
+  const agentMeta = primaryAgent
+    ? getAgentStateMeta(primaryAgent.state)
+    : focusedWs?.agentStatus && focusedWs.agentStatus.state !== 'inactive'
+      ? getAgentStateMeta(focusedWs.agentStatus.state)
+      : null
 
   // 1. Resolve matching workitem: explicit workspace link first, else branch serial inference.
   let matchedWorkitem: {
@@ -78,6 +94,16 @@ export function WorkspaceContextBar() {
     }
   }
 
+  if (!matchedWorkitem && branch && resolvedCtx?.branch === branch && resolvedCtx.workitem) {
+    matchedWorkitem = {
+      id: resolvedCtx.workitem.id,
+      serialNumber: resolvedCtx.workitem.serialNumber,
+      subject: resolvedCtx.workitem.subject,
+      statusName: resolvedCtx.workitem.statusName,
+      summary: resolvedCtx.workitem
+    }
+  }
+
   // 2. Resolve matching PR: open Codeup PR on same branch first, else any PR on branch, else explicit prLinks.
   let matchedPr: {
     repoId: string
@@ -94,6 +120,14 @@ export function WorkspaceContextBar() {
         localId: picked.localId,
         status: picked.status
       }
+    }
+  }
+
+  if (!matchedPr && branch && resolvedCtx?.branch === branch && resolvedCtx.pullRequest) {
+    matchedPr = {
+      repoId: resolvedCtx.pullRequest.projectId,
+      localId: resolvedCtx.pullRequest.localId,
+      status: resolvedCtx.pullRequest.status
     }
   }
 
@@ -132,6 +166,7 @@ export function WorkspaceContextBar() {
           {matchedPr && prStatusMeta ? (
             <Badge tone={prStatusMeta.tone}>{`PR #${matchedPr.localId} · ${prStatusMeta.label}`}</Badge>
           ) : null}
+          {agentMeta ? <Badge tone={agentMeta.tone}>{agentMeta.label}</Badge> : null}
           {branch && !matchedWorkitem?.serialNumber ? <Code>{branch}</Code> : null}
         </Row>
         {branch && matchedWorkitem?.serialNumber ? (
@@ -147,7 +182,29 @@ export function WorkspaceContextBar() {
             {labelText}
           </Text>
         </Box>
-        <Row gap="xs" align="center">
+        <Row gap="xs" align="center" wrap>
+          {primaryAgent?.terminalId ? (
+            <Button
+              size="xs"
+              variant="ghost"
+              icon="terminal"
+              onPress={() => void focusOrcaTerminal(primaryAgent.terminalId!)}
+            >
+              聚焦终端
+            </Button>
+          ) : null}
+          {!matchedWorkitem && !matchedPr && branch && !isDefaultBranchName(branch) ? (
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={resolvingCtx}
+              onPress={() =>
+                void resolveCurrentWorkspaceContext(branch, extractSerialNumberFromText(branch))
+              }
+            >
+              识别关联
+            </Button>
+          ) : null}
           {matchedWorkitem ? (
             <Button
               size="xs"

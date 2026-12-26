@@ -4,9 +4,11 @@ import {
   Button,
   Callout,
   Code,
+  Collapsible,
   Grid,
   Heading,
   IconButton,
+  Input,
   KeyValue,
   Markdown,
   read,
@@ -29,6 +31,7 @@ import {
   openCreatePrFromWorkitem
 } from '../codeup-state'
 import {
+  childWorkitemsAtom,
   closeDetail,
   commentDraftAtom,
   commentErrorAtom,
@@ -39,27 +42,43 @@ import {
   detailAtom,
   detailErrorAtom,
   detailLoadingAtom,
+  editDescDraftAtom,
+  editSprintDraftAtom,
+  editSubjectDraftAtom,
+  editWorkitemOpenAtom,
+  focusOrcaTerminal,
   formatDateTime,
   getStatusTone,
+  loadChildWorkitemsForActive,
+  loadWorkspaceSessions,
   mergeAssigneeOptions,
   mergeStatusOptions,
   normalizePrLinks,
   observedStatusesAtom,
+  openDetail,
   openLinkedWorkspace,
   openWorkspaceComposer,
+  orcaAgentsByWorkspaceAtom,
   orgMembersAtom,
   prLinksAtom,
   refreshDetail,
+  resumeWorkspaceSession,
+  sprintsAtom,
   submitComment,
+  submitWorkitemEdit,
   unlinkWorkitemWorkspace,
   updateActiveWorkitem,
   workflowStatusesAtom,
   workitemsAtom,
   workitemUpdateErrorAtom,
   workitemUpdatingAtom,
-  workspaceLinksAtom
+  workspaceLinksAtom,
+  workspaceSessionsAtom,
+  workspaceSessionsLoadingAtom
 } from '../panel-state'
-import { ErrorCallout, LoadingBar, SubViewHeader } from './shared'
+import { getAgentStateMeta } from '../state/core'
+import { isSafeExternalUrl } from '../task-actions'
+import { ErrorCallout, LoadingBar, openSafeExternalUrl, SubViewHeader } from './shared'
 
 export function WorkItemDetailView() {
   const detail = read(detailAtom)
@@ -76,7 +95,17 @@ export function WorkItemDetailView() {
   const currentUser = read(currentUserAtom)
   const workitemUpdating = read(workitemUpdatingAtom)
   const updateError = read(workitemUpdateErrorAtom)
+  const childWorkitems = read(childWorkitemsAtom)
+  const editOpen = read(editWorkitemOpenAtom)
+  const editSubject = read(editSubjectDraftAtom)
+  const editDesc = read(editDescDraftAtom)
+  const editSprint = read(editSprintDraftAtom)
+  const sprints = read(sprintsAtom)
+  const agentsMap = read(orcaAgentsByWorkspaceAtom)
+  const sessions = read(workspaceSessionsAtom)
+  const sessionsLoading = read(workspaceSessionsLoadingAtom)
   const linked = detail ? (allLinks[detail.id] ?? []) : []
+  const safeWebUrl = isSafeExternalUrl(detail?.webUrl)
   const allPrLinks = normalizePrLinks(read(prLinksAtom))
   const codeupPrs = read(codeupPrsAtom)
   const linkedBranches = new Set(linked.map((lw) => lw.branch).filter((b): b is string => Boolean(b)))
@@ -108,15 +137,27 @@ export function WorkItemDetailView() {
       onBack={closeDetail}
       refreshing={loading && Boolean(detail)}
       actions={
-        <IconButton
-          icon="refresh"
-          label="刷新详情"
-          tooltip="刷新工作项详情"
-          variant="outline"
-          size="sm"
-          disabled={loading}
-          onPress={refreshDetail}
-        />
+        <Row gap="xs" align="center">
+          {safeWebUrl ? (
+            <IconButton
+              icon="open-external"
+              label="在浏览器打开工作项"
+              tooltip="在云效 Web 打开"
+              variant="outline"
+              size="sm"
+              onPress={() => void openSafeExternalUrl(safeWebUrl)}
+            />
+          ) : null}
+          <IconButton
+            icon="refresh"
+            label="刷新详情"
+            tooltip="刷新工作项详情"
+            variant="outline"
+            size="sm"
+            disabled={loading}
+            onPress={refreshDetail}
+          />
+        </Row>
       }
     />
   )
@@ -287,38 +328,84 @@ export function WorkItemDetailView() {
           <Text size="xs" weight="semibold">
             {`关联工作区（${linked.length}）`}
           </Text>
-          {linked.map((lw) => (
-            <Row key={lw.workspaceId} justify="between" align="center" gap="xs" wrap>
-              <Row gap="xs" align="center" wrap>
-                <Badge tone="accent">{lw.name}</Badge>
-                {lw.branch && lw.branch !== lw.name ? (
-                  <Text size="xs" muted>
-                    {lw.branch}
-                  </Text>
-                ) : null}
-              </Row>
-              <Row gap="xs">
-                <Button size="xs" variant="outline" onPress={() => void openLinkedWorkspace(lw.workspaceId)}>
-                  打开
-                </Button>
-                <Button
-                  size="xs"
-                  variant="outline"
-                  icon="bot"
-                  onPress={() => openWorkspaceComposer(detail, 'launch', lw.workspaceId)}
-                >
-                  启动 Agent
-                </Button>
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  onPress={() => void unlinkWorkitemWorkspace(detail.id, lw.workspaceId)}
-                >
-                  取消关联
-                </Button>
-              </Row>
-            </Row>
-          ))}
+          {linked.map((lw) => {
+            const wsAgents = agentsMap[lw.workspaceId] ?? []
+            const topAgent = wsAgents[0] ?? null
+            const agentMeta = topAgent ? getAgentStateMeta(topAgent.state) : null
+            return (
+              <Stack key={lw.workspaceId} gap="xs">
+                <Row justify="between" align="center" gap="xs" wrap>
+                  <Row gap="xs" align="center" wrap>
+                    <Badge tone="accent">{lw.name}</Badge>
+                    {agentMeta ? <Badge tone={agentMeta.tone}>{agentMeta.label}</Badge> : null}
+                    {lw.branch && lw.branch !== lw.name ? (
+                      <Text size="xs" muted>
+                        {lw.branch}
+                      </Text>
+                    ) : null}
+                  </Row>
+                  <Row gap="xs" wrap>
+                    <Button size="xs" variant="outline" onPress={() => void openLinkedWorkspace(lw.workspaceId)}>
+                      打开
+                    </Button>
+                    {topAgent?.terminalId ? (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        icon="terminal"
+                        onPress={() => void focusOrcaTerminal(topAgent.terminalId!)}
+                      >
+                        聚焦终端
+                      </Button>
+                    ) : null}
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      icon="bot"
+                      onPress={() => openWorkspaceComposer(detail, 'launch', lw.workspaceId)}
+                    >
+                      启动 Agent
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      disabled={sessionsLoading}
+                      onPress={() => void loadWorkspaceSessions(lw.workspaceId)}
+                    >
+                      历史会话
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onPress={() => void unlinkWorkitemWorkspace(detail.id, lw.workspaceId)}
+                    >
+                      取消关联
+                    </Button>
+                  </Row>
+                </Row>
+              </Stack>
+            )
+          })}
+          {sessions.length > 0 ? (
+            <Stack gap="xs">
+              <Text size="xs" muted>最近 Agent 会话（点击恢复）：</Text>
+              {sessions.slice(0, 4).map((s) => (
+                <Row key={s.sessionId} justify="between" align="center" gap="xs">
+                  <Text size="xs" truncate>{`[${s.agent}] ${s.title || s.sessionId}`}</Text>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onPress={() => {
+                      const targetWs = s.workspaceId ?? linked[0]?.workspaceId
+                      if (targetWs) void resumeWorkspaceSession(targetWs, s.agent, s.sessionId)
+                    }}
+                  >
+                    恢复会话
+                  </Button>
+                </Row>
+              ))}
+            </Stack>
+          ) : null}
         </Box>
       ) : null}
 
@@ -403,6 +490,79 @@ export function WorkItemDetailView() {
 
       <Box border radius="md" padding="sm" background="card">
         <KeyValue label="属性" items={metaItems} />
+      </Box>
+
+      <Collapsible
+        title="编辑标题 / 描述 / 迭代"
+        open={editOpen}
+        onChange={(open) => set(editWorkitemOpenAtom, open)}
+      >
+        <Stack gap="xs">
+          <Input
+            label="标题"
+            value={editSubject}
+            disabled={updating}
+            onChange={(val) => set(editSubjectDraftAtom, val)}
+          />
+          {sprints.length > 0 ? (
+            <Select
+              label="所属迭代"
+              value={
+                editSprint && sprints.some((s) => s.id === editSprint) ? editSprint : '__none__'
+              }
+              options={[
+                { value: '__none__', label: '不修改迭代' },
+                ...sprints.map((s) => ({ value: s.id, label: s.name }))
+              ]}
+              disabled={updating}
+              onChange={(val) => set(editSprintDraftAtom, val)}
+            />
+          ) : null}
+          <Textarea
+            label="描述（Markdown）"
+            rows={5}
+            value={editDesc}
+            disabled={updating}
+            onChange={(val) => set(editDescDraftAtom, val)}
+          />
+          <Row gap="xs">
+            <Button
+              size="xs"
+              variant="solid"
+              tone="accent"
+              disabled={updating || !editSubject.trim()}
+              onPress={() => void submitWorkitemEdit()}
+            >
+              保存修改
+            </Button>
+            <Button size="xs" variant="ghost" onPress={() => set(editWorkitemOpenAtom, false)}>
+              取消
+            </Button>
+          </Row>
+        </Stack>
+      </Collapsible>
+
+      <Box border radius="md" padding="sm" background="muted" gap="xs">
+        <Row justify="between" align="center">
+          <Text size="xs" weight="semibold">
+            {`子工作项（${childWorkitems.length}）`}
+          </Text>
+          <Button size="xs" variant="ghost" onPress={() => void loadChildWorkitemsForActive()}>
+            加载子项
+          </Button>
+        </Row>
+        {childWorkitems.map((cw) => (
+          <Row key={cw.id} justify="between" align="center" gap="xs">
+            <Row gap="xs" align="center" wrap>
+              <Code>{cw.serialNumber}</Code>
+              <Badge tone={getStatusTone(cw.statusName)}>{cw.statusName}</Badge>
+              <Text size="xs" truncate>{cw.subject}</Text>
+            </Row>
+            <Button size="xs" variant="ghost" onPress={() => void openDetail(cw.id)}>
+              查看
+            </Button>
+          </Row>
+        ))}
       </Box>
 
       <Separator />

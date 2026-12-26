@@ -522,4 +522,127 @@ describe('flow-client', () => {
     assert.equal(res.pagination.total, 32)
     assert.equal(res.pagination.hasNextPage, false)
   })
+
+  test('getChangeRequestDetail falls back to commit compare when merged, fetches resolved comments and ciCheckList', async () => {
+    const compareUrls: string[] = []
+    let sawResolvedFilter = false
+    const client = createCodeupClient({
+      fetchFn: async (url, init) => {
+        const u = String(url)
+        if (u.endsWith('/diffs/patches')) {
+          return jsonResponse([
+            { patchSetBizId: 'ps-base', versionNo: 1, relatedMergeItemType: 'MERGE_TARGET', commitId: 'aaa111' },
+            { patchSetBizId: 'ps-head', versionNo: 2, commitId: 'bbb222' }
+          ])
+        }
+        if (u.endsWith('/ciCheckList')) {
+          return jsonResponse({
+            checkSuites: [{ checkRuns: [{ id: 'ck-1', name: 'Build & Test', status: 'COMPLETED', conclusion: 'SUCCESS' }] }]
+          })
+        }
+        if (u.endsWith('/comments/list')) {
+          const body = JSON.parse(String(init?.body))
+          if ('resolved' in body) sawResolvedFilter = true
+          if (body.commentType === 'GLOBAL_COMMENT') {
+            return jsonResponse([
+              { comment_biz_id: 'c-res', author: { name: '李娜' }, content: '已解决', resolved: true }
+            ])
+          }
+          return jsonResponse([])
+        }
+        if (u.includes('/compares')) {
+          compareUrls.push(u)
+          return jsonResponse({ diffs: [{ oldPath: 'a.ts', newPath: 'a.ts', diff: '+ok' }] })
+        }
+        return jsonResponse({
+          localId: '99',
+          projectId: 'r-1',
+          title: '已合并 PR',
+          sourceBranch: 'feat/deleted',
+          targetBranch: 'main',
+          status: 'MERGED',
+          author: { name: '张伟' }
+        })
+      }
+    })
+
+    const detail = await client.getChangeRequestDetail('org-1', SAMPLE_TOKEN, 'r-1', '99')
+    assert.equal(sawResolvedFilter, false)
+    assert.equal(detail.comments.length, 1)
+    assert.equal(detail.comments[0].resolved, true)
+    assert.equal(detail.ciChecks?.length, 1)
+    assert.equal(detail.ciChecks?.[0].conclusion, 'SUCCESS')
+    assert.equal(detail.basePatchSetBizId, 'ps-base')
+    assert.ok(compareUrls[0].includes('sourceType=commit'))
+    assert.ok(compareUrls[0].includes('from=aaa111'))
+    assert.ok(compareUrls[0].includes('to=bbb222'))
+  })
+
+  test('codeup inline comment, resolve comment, close and reopen PR endpoints work', async () => {
+    const calls: string[] = []
+    const client = createCodeupClient({
+      fetchFn: async (url, init) => {
+        calls.push(`${init?.method} ${new URL(String(url)).pathname}`)
+        return jsonResponse({ id: 'ok-1' })
+      }
+    })
+
+    await client.createInlineComment('org-1', SAMPLE_TOKEN, {
+      repoId: 'r-1',
+      localId: '5',
+      content: 'line note',
+      patchSetBizId: 'ps-2',
+      fromPatchSetBizId: 'ps-1',
+      toPatchSetBizId: 'ps-2',
+      filePath: 'src/a.ts',
+      lineNumber: 12
+    })
+    await client.updateCommentResolution('org-1', SAMPLE_TOKEN, {
+      repoId: 'r-1',
+      localId: '5',
+      commentBizId: 'c-1',
+      resolved: true
+    })
+    await client.closeChangeRequest('org-1', SAMPLE_TOKEN, 'r-1', '5')
+    await client.reopenChangeRequest('org-1', SAMPLE_TOKEN, 'r-1', '5')
+
+    assert.ok(calls.some((c) => c.startsWith('POST ') && c.endsWith('/comments')))
+    assert.ok(calls.some((c) => c.startsWith('PUT ') && c.endsWith('/comments/c-1')))
+    assert.ok(calls.some((c) => c.startsWith('POST ') && c.endsWith('/close')))
+    assert.ok(calls.some((c) => c.startsWith('POST ') && c.endsWith('/reopen')))
+  })
+
+  test('flow strips ANSI codes from job log, supports full mode, and passes envs on trigger', async () => {
+    let triggerBody: Record<string, unknown> | null = null
+    const client = createFlowClient({
+      fetchFn: async (url, init) => {
+        const u = String(url)
+        if (u.endsWith('/log')) {
+          return jsonResponse({ content: '\u001b[31mERROR\u001b[0m: fail\n' + 'x'.repeat(60000), more: false })
+        }
+        if (init?.method === 'POST' && u.endsWith('/runs')) {
+          triggerBody = JSON.parse(String(init.body))
+          return new Response('9001', { status: 200 })
+        }
+        return jsonResponse({})
+      }
+    })
+
+    const clipped = await client.getPipelineJobLog('org-1', SAMPLE_TOKEN, 'p-1', '1', 'j-1')
+    assert.equal(clipped.truncated, true)
+    assert.ok(!clipped.content.includes('\u001b['))
+
+    const full = await client.getPipelineJobLog('org-1', SAMPLE_TOKEN, 'p-1', '1', 'j-1', undefined, {
+      full: true
+    })
+    assert.equal(full.truncated, false)
+    assert.ok(full.content.includes('ERROR: fail'))
+
+    await client.triggerPipelineRun('org-1', SAMPLE_TOKEN, 'p-1', {
+      branch: 'feat/a',
+      envs: { DEPLOY_ENV: 'staging' }
+    })
+    const params = JSON.parse(String(triggerBody?.params))
+    assert.deepEqual(params.envs, { DEPLOY_ENV: 'staging' })
+  })
 })

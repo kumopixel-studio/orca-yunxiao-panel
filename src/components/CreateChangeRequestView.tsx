@@ -1,4 +1,5 @@
 import {
+  Badge,
   Box,
   Button,
   Callout,
@@ -18,23 +19,32 @@ import {
   Textarea
 } from 'orca'
 import {
+  addCreateCrReviewer,
   clearCreateCrDraft,
   closeCreateChangeRequest,
   codeupReposAtom,
   createCrBranchesAtom,
   createCrBranchesLoadingAtom,
+  createCrCustomBranchAtom,
   createCrDescAtom,
+  createCrDraftLoadingAtom,
   createCrErrorAtom,
   createCrPostWorkitemCommentAtom,
+  createCrPreflightAtom,
+  createCrPreflightLoadingAtom,
   createCrRepoIdAtom,
   createCrReviewerFilterAtom,
   createCrReviewerIdAtom,
+  createCrReviewerIdsAtom,
   createCrSourceBranchAtom,
   createCrSubmittingAtom,
   createCrTargetBranchAtom,
   createCrTitleAtom,
   createCrWorkitemContextAtom,
+  generateCreateCrDraft,
   reloadCreateCrBranches,
+  removeCreateCrReviewer,
+  runCreateCrPreflight,
   setCreateCrRepo,
   submitCreateChangeRequest
 } from '../codeup-state'
@@ -54,7 +64,12 @@ export function CreateChangeRequestView() {
   const title = read(createCrTitleAtom)
   const description = read(createCrDescAtom)
   const reviewerId = read(createCrReviewerIdAtom)
+  const reviewerIds = read(createCrReviewerIdsAtom)
   const reviewerFilter = read(createCrReviewerFilterAtom)
+  const customBranch = read(createCrCustomBranchAtom)
+  const preflight = read(createCrPreflightAtom)
+  const preflightLoading = read(createCrPreflightLoadingAtom)
+  const draftLoading = read(createCrDraftLoadingAtom)
   const submitting = read(createCrSubmittingAtom)
   const errorMsg = read(createCrErrorAtom)
   const members = read(orgMembersAtom)
@@ -202,6 +217,14 @@ export function CreateChangeRequestView() {
           </Text>
           <Row gap="xs" align="center">
             {branchesLoading ? <Spinner label="加载分支" labelHidden /> : null}
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={submitting}
+              onPress={() => set(createCrCustomBranchAtom, !customBranch)}
+            >
+              {customBranch ? '切换下拉选择' : '手动输入分支'}
+            </Button>
             <IconButton
               icon="refresh"
               label="刷新分支"
@@ -214,7 +237,7 @@ export function CreateChangeRequestView() {
           </Row>
         </Row>
 
-        {branches.length > 0 ? (
+        {branches.length > 0 && !customBranch ? (
           <Stack gap="sm">
             <Field label="源分支" required error={branchConflictError}>
               <Select
@@ -283,6 +306,53 @@ export function CreateChangeRequestView() {
             <Code>{`${sourceBranch.trim()} → ${targetBranch.trim()}`}</Code>
           </Row>
         ) : null}
+
+        <Row gap="xs" wrap align="center">
+          <Button
+            size="xs"
+            variant="outline"
+            icon="check"
+            disabled={preflightLoading}
+            onPress={() => void runCreateCrPreflight()}
+          >
+            本地分支体检
+          </Button>
+          <Button
+            size="xs"
+            variant="outline"
+            icon="bot"
+            disabled={draftLoading}
+            onPress={() => void generateCreateCrDraft()}
+          >
+            从 Git 生成草稿
+          </Button>
+          {preflightLoading || draftLoading ? <Spinner label="检测中…" /> : null}
+        </Row>
+
+        {preflight ? (
+          <Box
+            border={preflight.warnings.length > 0 ? 'warning' : 'success'}
+            radius="md"
+            padding="xs"
+            background="muted"
+            gap="xs"
+          >
+            <Row gap="xs" align="center">
+              <Badge tone={preflight.warnings.length > 0 ? 'warning' : 'success'}>
+                {!preflight.isLocal
+                  ? '远端工作区'
+                  : preflight.warnings.length > 0
+                    ? `${preflight.warnings.length} 项提醒`
+                    : '检查通过'}
+              </Badge>
+              {preflight.branch ? <Code>{preflight.branch}</Code> : null}
+            </Row>
+            {preflight.error ? <Text size="xs" tone="danger">{preflight.error}</Text> : null}
+            {preflight.warnings.map((w, i) => (
+              <Text key={i} size="xs" muted>{`• ${w}`}</Text>
+            ))}
+          </Box>
+        ) : null}
       </Stack>
 
       <Field label="PR 标题" required>
@@ -318,16 +388,37 @@ export function CreateChangeRequestView() {
       </Field>
 
       <Stack gap="xs">
-        <Field label="评审人（可选）">
+        <Field label="评审人（可选，支持多选）">
           <Select
             label="评审人（可选）"
             labelHidden
             value={effectiveReviewer}
             options={reviewerOptions}
             disabled={submitting}
-            onChange={(val) => set(createCrReviewerIdAtom, val === NO_REVIEWER_VALUE ? '' : val)}
+            onChange={(val) => {
+              if (val === NO_REVIEWER_VALUE) return
+              addCreateCrReviewer(val)
+            }}
           />
         </Field>
+        {reviewerIds.length > 0 ? (
+          <Row gap="xs" wrap align="center">
+            {reviewerIds.map((rid) => {
+              const name = members.find((m) => m.userId === rid)?.name ?? rid
+              return (
+                <Button
+                  key={rid}
+                  size="xs"
+                  variant="outline"
+                  icon="close"
+                  onPress={() => removeCreateCrReviewer(rid)}
+                >
+                  {name}
+                </Button>
+              )
+            })}
+          </Row>
+        ) : null}
         <Row gap="xs" align="center">
           <Box grow>
             <Input
