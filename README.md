@@ -16,7 +16,13 @@
 
 ## 安装与更新
 
-### 从 GitHub 安装（推荐）
+### 从 Orca 社区插件市场安装（推荐）
+
+[在 Orca 中打开并安装](https://orca.dev/plugins/kumopixel-studio.yunxiao-panel?catalog=community)
+
+也可以在 Orca 客户端中前往 `Settings → Plugins → Add marketplace`，添加社区插件源 `https://github.com/stablyai/orca-community-plugins.git`（ref: `main`），然后搜索 `kumopixel-studio.yunxiao-panel` 安装。收录状态可在 [Orca 插件目录状态页](https://orca.dev/plugins/kumopixel-studio/orca-yunxiao-panel) 查看。
+
+### 从 GitHub 命令行安装
 
 ```powershell
 # 查看插件权限并获取审批指纹
@@ -99,3 +105,9 @@ orca plugin validate . --json
 orca plugin check . --json
 orca plugin test .
 ```
+
+## 免责声明与开源协议
+
+本项目为社区独立开发维护的第三方开源插件，**非阿里云 / 云效（Yunxiao）官方出品，亦非 Orca / StablyAI 官方插件**，仅通过用户自行配置的个人访问令牌（PAT）调用云效公开 OpenAPI。
+
+本项目基于 [MIT License](LICENSE) 开源。
