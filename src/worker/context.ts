@@ -26,8 +26,18 @@ import {
   sanitizeText,
   type YunxiaoClientOptions
 } from '../yunxiao-client'
+import {
+  discoverOAuthMetadata,
+  isRegionApiBaseUrl,
+  normalizeApiBaseUrl,
+  oauthBundleToJson,
+  parseOAuthBundle,
+  requestOAuthTokens,
+  type RegionOAuthBundle
+} from '../oauth-region'
 
 export const SECRET_TOKEN_KEY = 'yunxiao.pat'
+export const SECRET_REGION_OAUTH_KEY = 'yunxiao.regionOAuth'
 export const STORAGE_USER_KEY = 'yunxiao.user'
 export const STORAGE_WORKSPACE_LINKS_KEY = 'yunxiao.workspaceLinks'
 export const STORAGE_PROFILES_KEY = 'yunxiao.profiles'
@@ -353,8 +363,10 @@ export function createWorkerContext(orca: OrcaWorkerApi, deps: WorkerDeps): Work
     }
   }
 
+  let oauthRefreshInFlight: Promise<RegionOAuthBundle | null> | null = null
+
   const readCredentials = async (): Promise<Credentials> => {
-    const [allSettings, token] = await Promise.all([
+    const [allSettings, storedPat] = await Promise.all([
       orca.settings.get(),
       orca.secrets.get(SECRET_TOKEN_KEY)
     ])
@@ -362,12 +374,72 @@ export function createWorkerContext(orca: OrcaWorkerApi, deps: WorkerDeps): Work
     const rawApi = allSettings?.apiBaseUrl
     const rawWeb = allSettings?.webBaseUrl
     const rawAgent = allSettings?.defaultAgent
+    const apiBaseUrl = typeof rawApi === 'string' ? rawApi.trim() : ''
+    const region = isRegionApiBaseUrl(apiBaseUrl)
+
+    let token: string | null = storedPat && storedPat.trim() ? storedPat.trim() : null
+    if (region) {
+      try {
+        const rawOauth = await orca.secrets.get(SECRET_REGION_OAUTH_KEY)
+        let bundle: RegionOAuthBundle | null = null
+        if (rawOauth) {
+          try {
+            bundle = parseOAuthBundle(JSON.parse(rawOauth))
+          } catch {
+            bundle = null
+          }
+        }
+        if (bundle && normalizeApiBaseUrl(bundle.apiBaseUrl) === normalizeApiBaseUrl(apiBaseUrl)) {
+          if (bundle.expiresAt - 60_000 > Date.now()) {
+            token = bundle.accessToken
+          } else {
+            if (!oauthRefreshInFlight) {
+              oauthRefreshInFlight = (async () => {
+                try {
+                  const meta = await discoverOAuthMetadata(apiBaseUrl)
+                  const next = await requestOAuthTokens({
+                    tokenEndpoint: meta.token_endpoint,
+                    grantType: 'refresh_token',
+                    clientId: bundle.clientId,
+                    refreshToken: bundle.refreshToken
+                  })
+                  if (!next.refreshToken) return null
+                  const updated: RegionOAuthBundle = {
+                    ...bundle!,
+                    accessToken: next.accessToken,
+                    refreshToken: next.refreshToken,
+                    expiresAt: Date.now() + next.expiresIn * 1000
+                  }
+                  await orca.secrets.set(SECRET_REGION_OAUTH_KEY, JSON.stringify(oauthBundleToJson(updated)))
+                  return updated
+                } catch {
+                  return null
+                }
+              })().finally(() => {
+                oauthRefreshInFlight = null
+              })
+            }
+            const refreshed = await oauthRefreshInFlight
+            if (refreshed) token = refreshed.accessToken
+          }
+        }
+      } catch {
+        // Fall back to a manually supplied PAT if OAuth bundle cannot be read or refreshed.
+      }
+    }
+
     return {
-      organizationId: typeof rawOrg === 'string' ? rawOrg.trim() : '',
-      token: token && token.trim() ? token.trim() : null,
+      organizationId:
+        typeof rawOrg === 'string' && rawOrg.trim() ? rawOrg.trim() : region ? 'region' : '',
+      token,
       pageSize: clampPageSize(allSettings?.pageSize),
-      apiBaseUrl: typeof rawApi === 'string' ? rawApi.trim() : '',
-      webBaseUrl: typeof rawWeb === 'string' ? rawWeb.trim() : '',
+      apiBaseUrl,
+      webBaseUrl:
+        typeof rawWeb === 'string' && rawWeb.trim()
+          ? rawWeb.trim()
+          : region
+            ? apiBaseUrl
+            : '',
       defaultAgent: typeof rawAgent === 'string' && rawAgent.trim() ? rawAgent.trim() : 'claude',
       enableNotifications: allSettings?.enableNotifications !== false,
       autoRefreshOnTrigger: allSettings?.autoRefreshOnTrigger !== false,

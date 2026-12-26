@@ -14,11 +14,18 @@ import {
   buildPipelineRunWebUrl,
   buildWorkitemWebUrl
 } from '../task-actions'
-import { sanitizeText, toYunxiaoError } from '../yunxiao-client'
+import { isRegionApiBaseUrl, sanitizeText, toYunxiaoError } from '../yunxiao-client'
+import {
+  oauthBundleToJson,
+  oauthPlaceholderOrganizationId,
+  startOAuthAuthorizationFlow,
+  type PendingOAuthFlow
+} from '../oauth-region'
 import {
   MEMBERS_CACHE_TTL_MS,
   notConfiguredResult,
   profileSecretKey,
+  SECRET_REGION_OAUTH_KEY,
   SECRET_TOKEN_KEY,
   STATUS_CACHE_TTL_MS,
   STORAGE_USER_KEY,
@@ -67,10 +74,20 @@ export function registerProjexHandlers(ctx: WorkerContext): void {
   })
 
   orca.panels.handle('yunxiao.connect', async (input, { signal }) => {
-    const organizationId = typeof input?.organizationId === 'string' ? input.organizationId.trim() : ''
+    const rawOrg = typeof input?.organizationId === 'string' ? input.organizationId.trim() : ''
     const token = typeof input?.token === 'string' ? input.token.trim() : ''
-    const apiBaseUrl = typeof input?.apiBaseUrl === 'string' ? input.apiBaseUrl.trim() : undefined
-    const webBaseUrl = typeof input?.webBaseUrl === 'string' ? input.webBaseUrl.trim() : undefined
+    const settingsAll = await orca.settings.get()
+    const inputApi = typeof input?.apiBaseUrl === 'string' ? input.apiBaseUrl.trim() : ''
+    const apiBaseUrl =
+      inputApi ||
+      (typeof settingsAll?.apiBaseUrl === 'string' ? settingsAll.apiBaseUrl.trim() : '') ||
+      undefined
+    const region = Boolean(apiBaseUrl && isRegionApiBaseUrl(apiBaseUrl))
+    const webBaseUrl =
+      (typeof input?.webBaseUrl === 'string' ? input.webBaseUrl.trim() : '') ||
+      (typeof settingsAll?.webBaseUrl === 'string' ? settingsAll.webBaseUrl.trim() : '') ||
+      (region && apiBaseUrl ? apiBaseUrl : undefined)
+    const organizationId = rawOrg || (region ? oauthPlaceholderOrganizationId() : '')
 
     if (!organizationId || !token) {
       return {
@@ -103,6 +120,7 @@ export function registerProjexHandlers(ctx: WorkerContext): void {
 
       try {
         await orca.secrets.set(SECRET_TOKEN_KEY, token)
+      await orca.secrets.delete(SECRET_REGION_OAUTH_KEY)
       } catch (err) {
         orca.log(
           `加密保存令牌失败：${sanitizeText(err instanceof Error ? err.message : String(err), token)}`
@@ -138,10 +156,102 @@ export function registerProjexHandlers(ctx: WorkerContext): void {
   })
 
   orca.panels.handle('yunxiao.disconnect', async () => {
+    activeOAuthFlow?.close()
+    activeOAuthFlow = null
     await orca.secrets.delete(SECRET_TOKEN_KEY)
+    await orca.secrets.delete(SECRET_REGION_OAUTH_KEY)
     await orca.storage.delete(STORAGE_USER_KEY)
     ctx.clearAllCaches()
     orca.log('已断开云效连接并清除令牌')
+    return { ok: true as const }
+  })
+
+  // --- Region edition: browser OAuth 2.0 login (authorization code + PKCE + DCR) ---
+  let activeOAuthFlow: PendingOAuthFlow | null = null
+
+  orca.panels.handle('yunxiao.startRegionOAuth', async (input) => {
+    const raw =
+      input && typeof input === 'object' && 'apiBaseUrl' in input
+        ? String((input as { apiBaseUrl?: unknown }).apiBaseUrl || '').trim()
+        : ''
+    const apiBaseUrl = raw || (await orca.settings.get())?.apiBaseUrl || ''
+    if (!isRegionApiBaseUrl(apiBaseUrl)) {
+      return {
+        ok: false,
+        error: '请填写 Region 实例的 OpenAPI 地址（如 https://<组织>-<地域>.devops.aliyuncs.com，非中心站）。'
+      }
+    }
+    const protection = await ctx.readSecretsProtection()
+    if (protection === 'unavailable') {
+      return {
+        ok: false,
+        error: '当前环境缺少系统密钥环（secrets.protection = unavailable），为避免明文存储令牌，拒绝进行 OAuth 登录。'
+      }
+    }
+
+    activeOAuthFlow?.close()
+    activeOAuthFlow = null
+    try {
+      const flow = await startOAuthAuthorizationFlow(apiBaseUrl)
+      activeOAuthFlow = flow
+      return { ok: true, authUrl: flow.authUrl }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+
+  orca.panels.handle('yunxiao.pollRegionOAuth', async () => {
+    const flow = activeOAuthFlow
+    if (!flow) {
+      // Worker may have restarted after the browser callback; verify stored bundle still works.
+      const creds = await ctx.readCredentials()
+      if (!creds.token || !isRegionApiBaseUrl(creds.apiBaseUrl)) {
+        return { done: false, error: null, configured: false }
+      }
+      try {
+        const { client } = ctx.getClients(creds.apiBaseUrl)
+        const user = await client.getCurrentUser(creds.token, undefined)
+        await orca.storage.set(STORAGE_USER_KEY, user)
+        ctx.clearAllCaches()
+        ctx.setCachedUser(user)
+        return { done: true, error: null, configured: true }
+      } catch {
+        return { done: false, error: null, configured: false }
+      }
+    }
+
+    const result = flow.takeResult()
+    if (!result) return { done: false, error: null, configured: false }
+    flow.close()
+    activeOAuthFlow = null
+    if ('error' in result) return { done: true, error: result.error, configured: false }
+
+    try {
+      await orca.secrets.set(SECRET_REGION_OAUTH_KEY, JSON.stringify(oauthBundleToJson(result.bundle)))
+      await orca.secrets.delete(SECRET_TOKEN_KEY)
+      await orca.settings.set('apiBaseUrl', result.bundle.apiBaseUrl)
+      await orca.settings.set('webBaseUrl', result.bundle.apiBaseUrl)
+      await orca.settings.set('organizationId', oauthPlaceholderOrganizationId())
+
+      const { client } = ctx.getClients(result.bundle.apiBaseUrl)
+      const user = await client.getCurrentUser(result.bundle.accessToken, undefined)
+      await orca.storage.set(STORAGE_USER_KEY, user)
+      ctx.clearAllCaches()
+      ctx.setCachedUser(user)
+      orca.log('Region OAuth 浏览器授权登录成功')
+      return { done: true, error: null, configured: true }
+    } catch (err) {
+      return {
+        done: true,
+        error: `令牌已获取，但初始化连接失败：${err instanceof Error ? err.message : String(err)}`,
+        configured: false
+      }
+    }
+  })
+
+  orca.panels.handle('yunxiao.cancelRegionOAuth', async () => {
+    activeOAuthFlow?.close()
+    activeOAuthFlow = null
     return { ok: true as const }
   })
 
