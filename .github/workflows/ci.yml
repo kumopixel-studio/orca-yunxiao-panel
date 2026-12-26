@@ -51,6 +51,7 @@ jobs:
             orca-plugin.json \
             README.md \
             CHANGELOG.md \
+            assets \
             src \
             editor \
             templates

@@ -4,9 +4,36 @@
   "execution": "trusted-worker",
   "id": "yunxiao-panel",
   "name": "云效",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "在右侧栏打造 AI 研发交付副驾驶：聚焦收件箱、Projex 工作项、Codeup PR/MR、Flow 流水线审批与产物、TestHub/AppStack/Packages、内置 MCP 与 Hooks、宽屏研发看板与多工作区批量派发。",
   "license": "MIT",
+  "icon": "assets/icon.png",
+  "cover": {
+    "path": "assets/cover.png",
+    "alt": "Orca 云效 AI 研发交付副驾驶插件封面"
+  },
+  "screenshots": [
+    {
+      "path": "assets/screenshot-focus.png",
+      "alt": "Orca 右侧栏云效聚焦收件箱，展示阻塞提醒、并行工作区、待审 PR 与全类型工作项",
+      "caption": "聚焦收件箱 · Agent 实时状态与工作区闭环"
+    },
+    {
+      "path": "assets/screenshot-pr-flow.png",
+      "alt": "Codeup PR 评审详情与 Flow 流水线人工卡点审批及 AI 排错双视图",
+      "caption": "Codeup PR 评审 × Flow 人工卡点审批与产物"
+    },
+    {
+      "path": "assets/screenshot-board.png",
+      "alt": "宽屏自定义编辑器中的云效研发看板，包含迭代看板四列视图与流水线 DAG 预览",
+      "caption": "宽屏研发看板（.yunxiao-board.json）· 看板 / 双栏 Diff / DAG"
+    },
+    {
+      "path": "assets/screenshot-devops-mcp.png",
+      "alt": "TestHub、AppStack、Packages 扩展服务与 AI Hooks 及内置 MCP Server 配置界面",
+      "caption": "DevOps 全域扩展 × 原生 MCP Server & 生命周期 Hooks"
+    }
+  ],
   "author": {
     "name": "kumopixel-studio",
     "url": "https://github.com/kumopixel-studio"
@@ -103,6 +130,7 @@
       {
         "id": "yunxiao-board",
         "title": "云效研发看板",
+        "icon": "assets/icon.png",
         "extensions": [".yunxiao-board.json"],
         "entry": "editor/board.html",
         "priority": "default",
@@ -114,6 +142,7 @@
       {
         "id": "yunxiao-board",
         "title": "新建云效研发看板",
+        "icon": "assets/icon.png",
         "extension": ".yunxiao-board.json",
         "template": "templates/empty.yunxiao-board.json"
       }

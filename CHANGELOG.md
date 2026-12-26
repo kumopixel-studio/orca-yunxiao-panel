@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.0.3 (2026-12-26)
+- **公开发布视觉资产（Catalog Ready）**：
+  - 新增品牌应用图标 `assets/icon.png`（384×384 PNG，218 KB），并同步挂载至 `customEditors` 与 `newFiles` 菜单图标。
+  - 新增 16:10 封面主图 `assets/cover.png`（1600×1000 PNG，880 KB）与 4 张功能展示截图（`screenshot-focus.png`、`screenshot-pr-flow.png`、`screenshot-board.png`、`screenshot-devops-mcp.png`，全部 1600×1000 且均使用脱敏示例数据，总体积 1.91 MB）。
+  - 更新 `README.md` 顶部封面与「界面预览」画廊，并在 GitHub Release 打包流程中纳入 `assets/` 目录。
+
 ## v1.0.2 (2026-12-26)
 - **聚焦全类型聚合与按类型完成**：`loadFocusInbox` 并行聚合 `Req / Task / Bug` 三个类别并按更新时间去重排序；在聚焦页一键「标记完成」时按工作项自身类型查询工作流完成状态，避免缺陷/任务复用需求状态 ID。
 - **自动关联 Hook 跨类型匹配**：`workspace.create.after` 新增按分支前缀（`fix/`/`bug/`/`hotfix/` 优先 `Bug`，`task/` 优先 `Task`）跨类型检索关联工作项。

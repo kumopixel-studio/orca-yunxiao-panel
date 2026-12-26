@@ -1,5 +1,7 @@
 # Orca 云效综合面板插件
 
+![Orca 云效 AI 研发交付副驾驶](assets/cover.png)
+
 在 Orca 右侧栏与宽屏编辑器中打造一站式阿里云云效（中心站 `https://openapi-rdc.aliyuncs.com`）AI 研发交付副驾驶，深度打通 Orca 工作区、Agent、Hooks、MCP 与自定义编辑器：
 
 - **聚焦收件箱（Focus）**：智能聚合待立即处理的阻塞（仅保留最新且 14 天内失败的 CI）、并行工作区（自动标红失效工作区）、待审 PR 与未完成工作项；支持**一键标记完成、持久化删除/忽略、恢复全部、一键清理过时记录**及导出宽屏看板。
@@ -27,7 +29,7 @@ orca plugin install kumopixel-studio/orca-yunxiao-panel --approve <fingerprint>
 也可以指定版本安装：
 
 ```powershell
-orca plugin install kumopixel-studio/orca-yunxiao-panel@v1.0.2 --approve <fingerprint>
+orca plugin install kumopixel-studio/orca-yunxiao-panel@v1.0.3 --approve <fingerprint>
 ```
 
 ### 从本地源码目录安装 / 更新
@@ -39,6 +41,16 @@ orca plugin install . --approve <fingerprint>
 # 本地已安装插件更新
 orca plugin update local.yunxiao-panel
 ```
+
+## 界面预览
+
+| 聚焦收件箱 & Agent 工作区闭环 | Codeup PR 评审 & Flow 人工卡点 |
+| --- | --- |
+| ![聚焦收件箱](assets/screenshot-focus.png) | ![Codeup PR 与 Flow 流水线](assets/screenshot-pr-flow.png) |
+
+| 宽屏研发看板（迭代看板 / 双栏 Diff / 流水线 DAG） | DevOps 全域扩展 & MCP / Hooks 配置 |
+| --- | --- |
+| ![宽屏研发看板](assets/screenshot-board.png) | ![DevOps 扩展与 MCP Hooks](assets/screenshot-devops-mcp.png) |
 
 ## 快捷键与命令
 
