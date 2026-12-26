@@ -82,12 +82,12 @@ import {
   copyTextWithFeedback,
   focusedWorkspaceIdAtom,
   formatDateTime,
+  getDetailBackLabel,
   getStatusTone,
   mergeStatusOptions,
   observedStatusesAtom,
   openDetail,
   openFileInOrca,
-  setActiveModule,
   workflowStatusesAtom
 } from '../panel-state'
 import type { CodeupMergeType } from '../protocol'
@@ -141,7 +141,7 @@ export function ChangeRequestDetailView() {
 
   const headerBar = (
     <SubViewHeader
-      backLabel="← 返回 PR 列表"
+      backLabel={getDetailBackLabel('pr', '← 返回 PR 列表')}
       onBack={closeChangeRequestDetail}
       refreshing={loading && Boolean(detail)}
       actions={
@@ -341,6 +341,7 @@ export function ChangeRequestDetailView() {
       </Box>
 
       <Tabs
+        key="pr-detail-tabs"
         label="PR 详情视图"
         value={activeTab}
         onChange={(val) => set(crDetailTabAtom, val as 'overview' | 'diffs' | 'comments')}
@@ -397,9 +398,7 @@ export function ChangeRequestDetailView() {
                         onPress={() => {
                           const targetId = mergedFollowup.workitemId!
                           dismissMergeFollowup()
-                          closeChangeRequestDetail()
-                          setActiveModule('workitems')
-                          void openDetail(targetId)
+                          void openDetail(targetId, { pushCurrent: true })
                         }}
                       >
                         查看工作项
@@ -446,9 +445,7 @@ export function ChangeRequestDetailView() {
                     size="xs"
                     variant="outline"
                     onPress={() => {
-                      closeChangeRequestDetail()
-                      setActiveModule('workitems')
-                      void openDetail(linkedWorkitem.id)
+                      void openDetail(linkedWorkitem.id, { pushCurrent: true })
                     }}
                   >
                     查看工作项
@@ -506,9 +503,7 @@ export function ChangeRequestDetailView() {
                       size="xs"
                       variant="outline"
                       onPress={() => {
-                        closeChangeRequestDetail()
-                        setActiveModule('pipelines')
-                        void openPipelineRunDetail(run.pipelineId, run.runId, name)
+                        void openPipelineRunDetail(run.pipelineId, run.runId, name, { pushCurrent: true })
                       }}
                     >
                       查看运行

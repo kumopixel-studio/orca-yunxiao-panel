@@ -48,6 +48,7 @@ import {
   editWorkitemOpenAtom,
   focusOrcaTerminal,
   formatDateTime,
+  getDetailBackLabel,
   getStatusTone,
   loadChildWorkitemsForActive,
   loadWorkspaceSessions,
@@ -133,7 +134,7 @@ export function WorkItemDetailView() {
 
   const headerBar = (
     <SubViewHeader
-      backLabel="← 返回列表"
+      backLabel={getDetailBackLabel('workitems', '← 返回列表')}
       onBack={closeDetail}
       refreshing={loading && Boolean(detail)}
       actions={
@@ -558,7 +559,7 @@ export function WorkItemDetailView() {
               <Badge tone={getStatusTone(cw.statusName)}>{cw.statusName}</Badge>
               <Text size="xs" truncate>{cw.subject}</Text>
             </Row>
-            <Button size="xs" variant="ghost" onPress={() => void openDetail(cw.id)}>
+            <Button size="xs" variant="ghost" onPress={() => void openDetail(cw.id, { pushCurrent: true })}>
               查看
             </Button>
           </Row>

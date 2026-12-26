@@ -71,12 +71,15 @@ import {
   activeWorkitemIdAtom,
   bootingAtom,
   bootstrap,
+  clearAllDetailKeys,
+  clearDetailBackStack,
   configuredAtom,
   confirmDisconnectAtom,
   createFormOpenAtom,
   currentUserAtom,
   disconnect,
   disposeRuntimeLifecycle,
+  getActiveModule,
   handleAgentStatusEvent,
   handleWorkspaceChangedEvent,
   listLoadingAtom,
@@ -102,6 +105,11 @@ import { MODULE_LABELS, type PanelModule } from './protocol'
 let panelVisibleAtom: ReadonlyAtom<boolean> | null = null
 
 function switchModule(mod: PanelModule): void {
+  clearAllDetailKeys()
+  clearDetailBackStack()
+  set(createFormOpenAtom, false)
+  set(createCrOpenAtom, false)
+  set(workspaceComposerTargetAtom, null)
   setActiveModule(mod)
   if (mod === 'focus') {
     void loadFocusInbox()
@@ -164,7 +172,6 @@ export function setup(ctx: PanelContext): () => void {
         const links = read(workspaceLinksAtom)
         const firstId = Object.keys(links)[0]
         if (firstId) {
-          setActiveModule('workitems')
           void openDetail(firstId)
         }
       }
@@ -192,7 +199,7 @@ export function setup(ctx: PanelContext): () => void {
 
   void bootstrap(ctx).then(() => {
     if (ctx.signal.aborted || !read(configuredAtom)) return
-    const mod = normalizePrefs(read(prefsAtom)).activeModule
+    const mod = getActiveModule()
     if (mod === 'focus') void loadFocusInbox()
     else if (mod === 'pr') void ensureCodeupLoaded()
     else if (mod === 'pipelines') void ensureFlowLoaded()
@@ -224,6 +231,7 @@ export default function Panel() {
   const user = read(currentUserAtom)
   const orgId = read(orgIdInputAtom)
   const prefs = normalizePrefs(read(prefsAtom))
+  const activeModule = getActiveModule()
   const listLoading = read(listLoadingAtom)
   const focusLoading = read(focusLoadingAtom)
   const codeupLoading = read(codeupListLoadingAtom)
@@ -246,6 +254,33 @@ export default function Panel() {
 
   if (!configured || needsReauth) {
     return <ConnectView />
+  }
+
+  if (composerTarget) {
+    return (
+      <Stack gap="sm">
+        <FeedbackBanner />
+        <WorkspaceComposerView />
+      </Stack>
+    )
+  }
+
+  if (createFormOpen) {
+    return (
+      <Stack gap="sm">
+        <FeedbackBanner />
+        <CreateWorkitemView />
+      </Stack>
+    )
+  }
+
+  if (createCrOpen) {
+    return (
+      <Stack gap="sm">
+        <FeedbackBanner />
+        <CreateChangeRequestView />
+      </Stack>
+    )
   }
 
   if (activeToolView === 'diagnostics') {
@@ -297,34 +332,7 @@ export default function Panel() {
     )
   }
 
-  if (composerTarget) {
-    return (
-      <Stack gap="sm">
-        <FeedbackBanner />
-        <WorkspaceComposerView />
-      </Stack>
-    )
-  }
-
-  if (createFormOpen) {
-    return (
-      <Stack gap="sm">
-        <FeedbackBanner />
-        <CreateWorkitemView />
-      </Stack>
-    )
-  }
-
-  if (createCrOpen) {
-    return (
-      <Stack gap="sm">
-        <FeedbackBanner />
-        <CreateChangeRequestView />
-      </Stack>
-    )
-  }
-
-  if (prefs.activeModule === 'workitems' && activeWorkitemId) {
+  if (activeWorkitemId) {
     return (
       <Stack gap="sm">
         <FeedbackBanner />
@@ -333,7 +341,7 @@ export default function Panel() {
     )
   }
 
-  if (prefs.activeModule === 'pr' && activeCrKey) {
+  if (activeCrKey) {
     return (
       <Stack gap="sm">
         <FeedbackBanner />
@@ -342,7 +350,7 @@ export default function Panel() {
     )
   }
 
-  if (prefs.activeModule === 'pipelines' && activeRunKey) {
+  if (activeRunKey) {
     return (
       <Stack gap="sm">
         <FeedbackBanner />
@@ -352,18 +360,18 @@ export default function Panel() {
   }
 
   const refreshBusy =
-    prefs.activeModule === 'focus'
+    activeModule === 'focus'
       ? focusLoading
-      : prefs.activeModule === 'workitems'
+      : activeModule === 'workitems'
         ? listLoading
-        : prefs.activeModule === 'pr'
+        : activeModule === 'pr'
           ? codeupLoading
           : flowLoading
 
   const onRefresh = () => {
-    if (prefs.activeModule === 'focus') void loadFocusInbox()
-    else if (prefs.activeModule === 'workitems') refreshList()
-    else if (prefs.activeModule === 'pr') refreshCodeup()
+    if (activeModule === 'focus') void loadFocusInbox()
+    else if (activeModule === 'workitems') refreshList()
+    else if (activeModule === 'pr') refreshCodeup()
     else refreshFlow()
   }
 
@@ -379,7 +387,7 @@ export default function Panel() {
           ) : null}
         </Row>
         <Row gap="xs" align="center">
-          {prefs.activeModule === 'workitems' ? (
+          {activeModule === 'workitems' ? (
             <Button
               size="xs"
               variant="outline"
@@ -391,7 +399,7 @@ export default function Panel() {
               新建
             </Button>
           ) : null}
-          {prefs.activeModule === 'pr' ? (
+          {activeModule === 'pr' ? (
             <Button
               size="xs"
               variant="outline"
@@ -402,7 +410,7 @@ export default function Panel() {
               新建 PR
             </Button>
           ) : null}
-          {prefs.activeModule === 'pipelines' ? (
+          {activeModule === 'pipelines' ? (
             <Button
               size="xs"
               variant={flowTriggerOpen ? 'solid' : 'outline'}
@@ -559,8 +567,9 @@ export default function Panel() {
       <WorkspaceContextBar />
 
       <Tabs
+        key="yunxiao-module-tabs"
         label="云效模块"
-        value={prefs.activeModule}
+        value={activeModule}
         onChange={(value) => switchModule(value as PanelModule)}
       >
         <Tab value="focus" label={MODULE_LABELS.focus} icon="zap">

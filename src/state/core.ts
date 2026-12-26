@@ -4,6 +4,7 @@ import {
   ALL_COLUMNS,
   DEFAULT_PREFS,
   DEFAULT_VISIBLE_COLUMNS,
+  MODULE_LABELS,
   type CodeupRoleFilter,
   type CodeupStateFilter,
   type ColumnKey,
@@ -82,8 +83,104 @@ export const tokenInputAtom = atom<string>('')
 export const connectingAtom = atom<boolean>(false)
 export const connectErrorAtom = atom<string | null>(null)
 
-// Active tool subview (diagnostics / report / automations / profiles / batch).
+// Active tool subview (diagnostics / report / automations / profiles / batch / devops).
 export const activeToolViewAtom = atom<ToolView>(null)
+
+// Shared detail route keys and return stack (centralized to avoid circular imports).
+export type DetailRoute =
+  | { kind: 'workitem'; workitemId: string }
+  | { kind: 'pr'; repoId: string; localId: string }
+  | { kind: 'pipeline'; pipelineId: string; runId: string; pipelineName: string }
+
+export const activeWorkitemIdAtom = atom<string | null>(null)
+export const activeCrKeyAtom = atom<{ repoId: string; localId: string } | null>(null)
+export const activeRunKeyAtom = atom<{ pipelineId: string; runId: string; pipelineName: string } | null>(null)
+export const activeModuleOverrideAtom = atom<PanelModule | null>(null)
+export const detailBackStackAtom = atom<DetailRoute[]>([])
+
+const detailOpeners = new Map<DetailRoute['kind'], (route: DetailRoute) => void>()
+
+export function registerDetailOpener<K extends DetailRoute['kind']>(
+  kind: K,
+  fn: (route: Extract<DetailRoute, { kind: K }>) => void
+): void {
+  detailOpeners.set(kind, fn as (route: DetailRoute) => void)
+}
+
+export function reopenDetailRoute(route: DetailRoute): void {
+  const opener = detailOpeners.get(route.kind)
+  if (opener) opener(route)
+}
+
+export function getActiveModule(): PanelModule {
+  return read(activeModuleOverrideAtom) ?? normalizePrefs(read(prefsAtom)).activeModule
+}
+
+export function getCurrentDetailRoute(): DetailRoute | null {
+  const wiId = read(activeWorkitemIdAtom)
+  if (wiId) return { kind: 'workitem', workitemId: wiId }
+  const crKey = read(activeCrKeyAtom)
+  if (crKey) return { kind: 'pr', repoId: crKey.repoId, localId: crKey.localId }
+  const runKey = read(activeRunKeyAtom)
+  if (runKey) {
+    return {
+      kind: 'pipeline',
+      pipelineId: runKey.pipelineId,
+      runId: runKey.runId,
+      pipelineName: runKey.pipelineName
+    }
+  }
+  return null
+}
+
+function isSameDetailRoute(a: DetailRoute, b: DetailRoute): boolean {
+  if (a.kind !== b.kind) return false
+  if (a.kind === 'workitem' && b.kind === 'workitem') return a.workitemId === b.workitemId
+  if (a.kind === 'pr' && b.kind === 'pr') return a.repoId === b.repoId && a.localId === b.localId
+  if (a.kind === 'pipeline' && b.kind === 'pipeline') {
+    return a.pipelineId === b.pipelineId && a.runId === b.runId
+  }
+  return false
+}
+
+export function pushDetailBackRoute(route: DetailRoute): void {
+  const stack = read(detailBackStackAtom)
+  const top = stack[stack.length - 1]
+  if (top && isSameDetailRoute(top, route)) return
+  set(detailBackStackAtom, [...stack, route].slice(-10))
+}
+
+export function popDetailBackRoute(): DetailRoute | null {
+  const stack = read(detailBackStackAtom)
+  if (stack.length === 0) return null
+  const next = stack.slice(0, -1)
+  const popped = stack[stack.length - 1]
+  set(detailBackStackAtom, next)
+  return popped
+}
+
+export function clearDetailBackStack(): void {
+  if (read(detailBackStackAtom).length > 0) {
+    set(detailBackStackAtom, [])
+  }
+}
+
+export function clearAllDetailKeys(): void {
+  set(activeWorkitemIdAtom, null)
+  set(activeCrKeyAtom, null)
+  set(activeRunKeyAtom, null)
+}
+
+export function getDetailBackLabel(ownModule: PanelModule, defaultListLabel: string): string {
+  const stack = read(detailBackStackAtom)
+  const top = stack[stack.length - 1]
+  if (top?.kind === 'workitem') return '← 返回工作项详情'
+  if (top?.kind === 'pr') return '← 返回 PR 详情'
+  if (top?.kind === 'pipeline') return '← 返回流水线详情'
+  const active = getActiveModule()
+  if (active === ownModule) return defaultListLabel
+  return `← 返回${MODULE_LABELS[active]}`
+}
 
 // Feedback banner.
 export type CopyFeedback = { kind: 'success' | 'error' | 'info'; text: string } | null
@@ -110,6 +207,8 @@ export function resetCoreTimers(): void {
     clearTimeout(copyTimer)
     copyTimer = null
   }
+  set(activeModuleOverrideAtom, null)
+  set(detailBackStackAtom, [])
 }
 
 export function clearCopyTimer(): void {
@@ -271,7 +370,12 @@ export function getPrefs(): PanelPreferences {
 }
 
 export function patchPrefs(patch: Partial<PanelPreferences>): PanelPreferences {
-  const next = { ...getPrefs(), ...patch }
+  const cur = getPrefs()
+  if (patch.activeModule !== undefined) {
+    set(activeModuleOverrideAtom, patch.activeModule)
+  }
+  const activeModule = patch.activeModule ?? read(activeModuleOverrideAtom) ?? cur.activeModule
+  const next = { ...cur, ...patch, activeModule }
   set(prefsAtom, next)
   return next
 }

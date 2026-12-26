@@ -46,7 +46,6 @@ import {
   openLinkedWorkspace,
   orcaAgentsByWorkspaceAtom,
   orcaWorkspacesAtom,
-  setActiveModule,
   workspaceLinksAtom
 } from '../panel-state'
 import { getAgentStateMeta, getPrefs } from '../state/core'
@@ -341,7 +340,6 @@ export function FocusView() {
                       size="xs"
                       variant="outline"
                       onPress={() => {
-                        setActiveModule('pipelines')
                         void openPipelineRunDetail(run.pipelineId, run.runId, name)
                       }}
                     >
@@ -439,7 +437,6 @@ export function FocusView() {
                 </Row>
                 <Link
                   onPress={() => {
-                    setActiveModule('workitems')
                     void openDetail(t.workitemId)
                   }}
                 >
@@ -544,7 +541,6 @@ export function FocusView() {
                       size="xs"
                       variant="ghost"
                       onPress={() => {
-                        setActiveModule('workitems')
                         void openDetail(wi.id)
                       }}
                     >
@@ -586,7 +582,6 @@ export function FocusView() {
           variant="outline"
           icon="add"
           onPress={() => {
-            setActiveModule('workitems')
             openCreateWorkitem()
           }}
         >

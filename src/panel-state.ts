@@ -23,11 +23,17 @@ import {
   type YunxiaoUser
 } from './protocol'
 import {
+  activeCrKeyAtom,
+  activeModuleOverrideAtom,
   activeProfileIdAtom,
+  activeRunKeyAtom,
   activeToolViewAtom,
+  activeWorkitemIdAtom,
   apiBaseUrlAtom,
   autoRefreshOnTriggerAtom,
   bootingAtom,
+  clearAllDetailKeys,
+  clearDetailBackStack,
   configuredAtom,
   connectErrorAtom,
   connectingAtom,
@@ -42,6 +48,9 @@ import {
   enablePromptAutoEnrichAtom,
   focusedWorkspaceIdAtom,
   formatDateTime,
+  getActiveModule,
+  getCurrentDetailRoute,
+  getDetailBackLabel,
   getPrefs,
   getStatusTone,
   handleUnauthorized,
@@ -57,12 +66,16 @@ import {
   orgIdInputAtom,
   pageSizeAtom,
   patchPrefs,
+  popDetailBackRoute,
   prefsAtom,
   prLinksAtom,
   profilesAtom,
   projectBindingsAtom,
   promptTemplatesAtom,
+  pushDetailBackRoute,
   recordWorkitemPrLink,
+  registerDetailOpener,
+  reopenDetailRoute,
   resetCoreTimers,
   saveSwrCachePatch,
   secretsProtectionAtom,
@@ -84,11 +97,15 @@ import {
 } from './task-actions'
 
 export {
+  activeModuleOverrideAtom,
   activeProfileIdAtom,
   activeToolViewAtom,
+  activeWorkitemIdAtom,
   apiBaseUrlAtom,
   autoRefreshOnTriggerAtom,
   bootingAtom,
+  clearAllDetailKeys,
+  clearDetailBackStack,
   configuredAtom,
   connectErrorAtom,
   connectingAtom,
@@ -104,6 +121,8 @@ export {
   enablePromptAutoEnrichAtom,
   focusedWorkspaceIdAtom,
   formatDateTime,
+  getActiveModule,
+  getDetailBackLabel,
   getPrefs,
   getStatusTone,
   handleUnauthorized,
@@ -162,7 +181,6 @@ export const showColumnPickerAtom = atom<boolean>(false)
 export const selectedTableKeysAtom = atom<string[]>([])
 
 // Detail state.
-export const activeWorkitemIdAtom = atom<string | null>(null)
 export const detailAtom = atom<WorkItemDetail | null>(null)
 export const detailLoadingAtom = atom<boolean>(false)
 export const detailErrorAtom = atom<YunxiaoError | null>(null)
@@ -275,6 +293,7 @@ export function setActiveModule(mod: PanelModule): void {
   set(confirmDisconnectAtom, false)
   set(filterDrawerOpenAtom, false)
   set(activeToolViewAtom, null)
+  set(activeModuleOverrideAtom, mod)
   if (getPrefs().activeModule === mod) return
   patchPrefs({ activeModule: mod })
 }
@@ -940,9 +959,20 @@ export function refreshList(): void {
   }
 }
 
-export async function openDetail(workitemId: string): Promise<void> {
+export async function openDetail(
+  workitemId: string,
+  opts?: { pushCurrent?: boolean; preserveStack?: boolean }
+): Promise<void> {
   if (!workitemId) return
   const runId = panelRunId
+  const curRoute = getCurrentDetailRoute()
+  if (opts?.pushCurrent) {
+    if (curRoute && !(curRoute.kind === 'workitem' && curRoute.workitemId === workitemId)) {
+      pushDetailBackRoute(curRoute)
+    }
+  } else if (!opts?.preserveStack) {
+    clearDetailBackStack()
+  }
   const isSameItem = read(activeWorkitemIdAtom) === workitemId && read(detailAtom)?.id === workitemId
   if (!isSameItem) {
     set(commentDraftAtom, '')
@@ -952,6 +982,8 @@ export async function openDetail(workitemId: string): Promise<void> {
   set(workitemUpdateErrorAtom, null)
   set(editWorkitemOpenAtom, false)
   set(childWorkitemsAtom, [])
+  set(activeCrKeyAtom, null)
+  set(activeRunKeyAtom, null)
   set(activeWorkitemIdAtom, workitemId)
   set(detailLoadingAtom, true)
   set(detailErrorAtom, null)
@@ -984,7 +1016,7 @@ export async function openDetail(workitemId: string): Promise<void> {
 
 export function refreshDetail(): void {
   const id = read(activeWorkitemIdAtom)
-  if (id) void openDetail(id)
+  if (id) void openDetail(id, { preserveStack: true })
 }
 
 export function closeDetail(): void {
@@ -993,7 +1025,13 @@ export function closeDetail(): void {
   set(detailAtom, null)
   set(detailErrorAtom, null)
   set(detailLoadingAtom, false)
+  const prev = popDetailBackRoute()
+  if (prev) reopenDetailRoute(prev)
 }
+
+registerDetailOpener('workitem', (route) => {
+  void openDetail(route.workitemId, { preserveStack: true })
+})
 
 export async function loadChildWorkitemsForActive(): Promise<void> {
   const detail = read(detailAtom)

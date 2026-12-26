@@ -93,6 +93,7 @@ export function DevOpsView() {
       <Heading level={2}>DevOps 扩展服务</Heading>
 
       <Tabs
+        key="devops-tabs"
         label="DevOps 服务"
         value={tab}
         onChange={(v) => set(devopsActiveTabAtom, v as DevOpsTab)}

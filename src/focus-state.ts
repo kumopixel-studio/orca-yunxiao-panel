@@ -518,7 +518,6 @@ export async function exportReportMarkdown(): Promise<void> {
 export function polishReportWithAgent(): void {
   const data = read(reportDataAtom)
   if (!data?.markdown) return
-  closeToolView()
   openWorkspaceComposerForTarget({
     kind: 'workitem',
     id: `report:${Date.now()}`,

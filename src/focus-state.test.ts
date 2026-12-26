@@ -325,4 +325,296 @@ describe('focus stale filtering and actions', () => {
     assert.deepEqual(mounted.refusals, [])
     await mounted.unmount()
   })
+
+  test('tab return navigation keeps the originating tab and supports nested detail back stack', async () => {
+    const now = Date.now()
+    const wi: WorkItemSummary = {
+      id: 'wi-nav-1',
+      serialNumber: 'CORE-201',
+      subject: '导航回归测试工作项',
+      statusId: 'st-doing',
+      statusName: '进行中',
+      assignedToId: 'u-1',
+      assignedToName: '张伟',
+      creatorId: 'u-1',
+      creatorName: '张伟',
+      gmtCreate: now - 3600 * 1000,
+      gmtModified: now - 1800 * 1000,
+      sprintName: 'S1',
+      versions: [],
+      labels: [],
+      workitemTypeName: '需求',
+      categoryId: 'Req'
+    }
+    const pr = {
+      localId: '77',
+      projectId: 'repo-1',
+      projectName: 'org/repo',
+      title: 'feat(CORE-201): 导航 PR',
+      description: 'desc',
+      sourceBranch: 'feat/CORE-201',
+      targetBranch: 'main',
+      status: 'UNDER_REVIEW',
+      authorName: '张伟',
+      authorId: 'u-1',
+      reviewers: [],
+      conflictCheckStatus: 'NO_CONFLICT',
+      allRequirementsPass: true,
+      ahead: 1,
+      behind: 0,
+      totalCommentCount: 0,
+      unResolvedCommentCount: 0,
+      createTime: now - 3600 * 1000,
+      updateTime: now - 1800 * 1000,
+      webUrl: null
+    }
+    const host = mockHost({
+      settings: { organizationId: 'org-1', pageSize: 20 },
+      secrets: { 'yunxiao.pat': 'tok-1' },
+      storage: {
+        'yunxiao.user': { id: 'u-1', name: '张伟' },
+        'yunxiao.prefs': {
+          activeModule: 'focus',
+          projectId: 'proj-1',
+          category: 'Req',
+          preset: 'all',
+          sprintId: null,
+          sprintName: null,
+          statusIds: [],
+          statusNames: {},
+          search: '',
+          orderBy: 'gmtCreate',
+          sort: 'desc',
+          viewMode: 'list',
+          visibleColumns: [...DEFAULT_VISIBLE_COLUMNS],
+          onlyWithWorkspace: false,
+          lastOrcaProjectId: null,
+          lastAgent: 'claude',
+          codeupRepoId: 'repo-1',
+          codeupState: 'opened',
+          codeupRole: 'all',
+          flowPipelineId: null,
+          flowStatusFilter: 'all'
+        },
+        'yunxiao.prLinks': {
+          'wi-nav-1': [
+            {
+              repoId: 'repo-1',
+              localId: '77',
+              title: 'feat(CORE-201): 导航 PR',
+              sourceBranch: 'feat/CORE-201',
+              targetBranch: 'main',
+              status: 'UNDER_REVIEW',
+              linkedAt: now
+            }
+          ]
+        }
+      },
+      requests: {
+        'yunxiao.getStatus': {
+          configured: true,
+          organizationId: 'org-1',
+          hasToken: true,
+          secretsProtection: 'os-keyring' as const,
+          user: { id: 'u-1', name: '张伟' },
+          pageSize: 20
+        },
+        'yunxiao.listProjects': {
+          ok: true as const,
+          data: {
+            projects: [{ id: 'proj-1', name: '核心系统', customCode: 'CORE', archived: false }],
+            user: { id: 'u-1', name: '张伟' }
+          }
+        },
+        'yunxiao.listStatuses': { ok: true as const, data: { statuses: [], source: 'empty' as const } },
+        'yunxiao.listSprints': { ok: true as const, data: { sprints: [] } },
+        'yunxiao.listMembers': { ok: true as const, data: { members: [] } },
+        'yunxiao.listWorkitemTypes': { ok: true as const, data: { types: [] } },
+        'yunxiao.searchWorkitems': {
+          ok: true as const,
+          data: {
+            items: [wi],
+            pagination: {
+              page: 1,
+              perPage: 20,
+              total: 1,
+              totalPages: 1,
+              nextPage: null,
+              hasNextPage: false,
+              hitWindowLimit: false
+            },
+            observedStatuses: []
+          }
+        },
+        'yunxiao.getWorkitemDetail': {
+          ok: true as const,
+          data: {
+            ...wi,
+            description: '工作项详情正文',
+            descriptionFormat: 'MARKDOWN' as const,
+            comments: [],
+            commentsError: null
+          }
+        },
+        'codeup.listRepos': {
+          ok: true as const,
+          data: { repos: [], matchedRepoId: null, focusedBranch: 'main' }
+        },
+        'codeup.listChangeRequests': {
+          ok: true as const,
+          data: {
+            items: [pr],
+            pagination: {
+              page: 1,
+              perPage: 10,
+              total: 1,
+              totalPages: 1,
+              nextPage: null,
+              hasNextPage: false,
+              hitWindowLimit: false
+            }
+          }
+        },
+        'codeup.getChangeRequestDetail': {
+          ok: true as const,
+          data: {
+            ...pr,
+            latestPatchSetBizId: 'ps-1',
+            diffs: [],
+            diffsTruncated: false,
+            diffsError: null,
+            comments: [],
+            commentsError: null
+          }
+        },
+        'flow.listPipelineRuns': {
+          ok: true as const,
+          data: {
+            items: [
+              {
+                runId: '888',
+                pipelineId: 'pipe-1',
+                pipelineName: '发布 CI',
+                status: 'FAIL',
+                triggerMode: 1,
+                creator: '张伟',
+                startTime: now - 3600 * 1000,
+                endTime: now - 3000 * 1000
+              }
+            ],
+            pagination: {
+              page: 1,
+              perPage: 20,
+              total: 1,
+              totalPages: 1,
+              nextPage: null,
+              hasNextPage: false,
+              hitWindowLimit: false
+            }
+          }
+        },
+        'flow.getPipelineRunDetail': {
+          ok: true as const,
+          data: {
+            runId: '888',
+            pipelineId: 'pipe-1',
+            pipelineName: '发布 CI',
+            status: 'FAIL',
+            triggerMode: 1,
+            creator: '张伟',
+            startTime: now - 3600 * 1000,
+            endTime: now - 3000 * 1000,
+            stages: []
+          }
+        },
+        'devops.listTestCases': {
+          ok: true as const,
+          data: {
+            items: [
+              {
+                id: 'tc-1',
+                serialNumber: 'TC-101',
+                subject: '验证跨页签返回逻辑',
+                priority: 'P0',
+                status: '待测试',
+                testRepoId: 'tr-1',
+                updatedAt: now
+              }
+            ]
+          }
+        },
+        'orca.getWorkspaceState': {
+          ok: true as const,
+          data: { projects: [], workspaces: [], focusedWorkspaceId: null, links: {} }
+        }
+      }
+    })
+
+    const view = await mount(panel, { host })
+    await mountedSettled(view)
+
+    // 1. From Focus -> WorkItem detail -> back lands on Focus.
+    await view.press({ role: 'button', text: '详情' })
+    assert.ok(view.find({ role: 'button', text: '← 返回聚焦' }))
+    await view.press({ role: 'button', text: '← 返回聚焦' })
+    assert.equal(view.valueOf({ label: '云效模块' }), 'focus')
+
+    // 2. From Focus -> PR detail -> back lands on Focus.
+    await view.press({ role: 'button', text: '去评审' })
+    assert.ok(view.find({ role: 'button', text: '← 返回聚焦' }))
+    await view.press({ role: 'button', text: '← 返回聚焦' })
+    assert.equal(view.valueOf({ label: '云效模块' }), 'focus')
+
+    // 3. From Focus -> Failed CI detail -> back lands on Focus.
+    await view.press({ role: 'button', text: '排查日志' })
+    assert.ok(view.find({ role: 'button', text: '← 返回聚焦' }))
+    await view.press({ role: 'button', text: '← 返回聚焦' })
+    assert.equal(view.valueOf({ label: '云效模块' }), 'focus')
+
+    // 4. From Focus -> Quick create -> cancel lands on Focus.
+    await view.press({ role: 'button', text: '快速新建缺陷/需求' })
+    await view.press({ role: 'button', text: '← 取消' })
+    assert.equal(view.valueOf({ label: '云效模块' }), 'focus')
+
+    // 5. From Focus -> DevOps -> Generate Tests opens Composer above DevOps -> back restores DevOps -> back restores Focus.
+    await view.press({ role: 'button', text: 'DevOps 扩展 (测试/应用/制品)' })
+    await view.press({ role: 'button', text: '查询' })
+    await view.press({ role: 'button', text: '生成自动化测试' })
+    assert.ok(view.find({ text: /生成自动化测试：验证跨页签返回逻辑/ }))
+    await view.press({ role: 'button', text: '← 返回' })
+    assert.ok(view.find({ text: 'DevOps 扩展服务' }))
+    await view.press({ role: 'button', text: '← 返回' })
+    assert.equal(view.valueOf({ label: '云效模块' }), 'focus')
+
+    // 6. From Workitems -> WorkItem detail -> linked PR detail -> back to WorkItem detail -> back to Workitems.
+    await view.select({ label: '云效模块' }, 'workitems')
+    await view.press({ text: '导航回归测试工作项' })
+    assert.ok(view.find({ role: 'button', text: '← 返回列表' }))
+    await view.press({ role: 'button', text: '查看 PR' })
+    assert.ok(view.find({ role: 'button', text: '← 返回工作项详情' }))
+    await view.press({ role: 'button', text: '← 返回工作项详情' })
+    assert.ok(view.find({ role: 'button', text: '← 返回列表' }))
+    await view.press({ role: 'button', text: '← 返回列表' })
+    assert.equal(view.valueOf({ label: '云效模块' }), 'workitems')
+
+    // 7. From PR tab -> PR detail -> linked WorkItem detail -> back to PR detail -> back to PR tab.
+    await view.select({ label: '云效模块' }, 'pr')
+    await view.press({ text: 'feat(CORE-201): 导航 PR' })
+    assert.ok(view.find({ role: 'button', text: '← 返回 PR 列表' }))
+    await view.press({ role: 'button', text: '查看工作项' })
+    assert.ok(view.find({ role: 'button', text: '← 返回 PR 详情' }))
+    await view.press({ role: 'button', text: '← 返回 PR 详情' })
+    assert.ok(view.find({ role: 'button', text: '← 返回 PR 列表' }))
+    await view.press({ role: 'button', text: '← 返回 PR 列表' })
+    assert.equal(view.valueOf({ label: '云效模块' }), 'pr')
+
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.warnings, [])
+    assert.deepEqual(view.refusals, [])
+    await view.unmount()
+  })
 })
+
+async function mountedSettled(view: { settled(): Promise<void> }): Promise<void> {
+  await view.settled()
+}

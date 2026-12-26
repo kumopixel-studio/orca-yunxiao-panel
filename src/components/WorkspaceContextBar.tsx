@@ -20,7 +20,6 @@ import {
   resolveCurrentWorkspaceContext,
   resolvedContextAtom,
   resolvedContextLoadingAtom,
-  setActiveModule,
   workitemsAtom,
   workspaceLinksAtom
 } from '../panel-state'
@@ -210,7 +209,6 @@ export function WorkspaceContextBar() {
               size="xs"
               variant="ghost"
               onPress={() => {
-                setActiveModule('workitems')
                 void openDetail(matchedWorkitem!.id)
               }}
             >

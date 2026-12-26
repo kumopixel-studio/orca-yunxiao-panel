@@ -50,7 +50,7 @@ import {
   toggleFlowAutoRefresh,
   togglePipelineJobLog
 } from '../flow-state'
-import { copyTextWithFeedback, formatDateTime } from '../panel-state'
+import { copyTextWithFeedback, formatDateTime, getDetailBackLabel } from '../panel-state'
 import { isSafeExternalUrl } from '../task-actions'
 import { ConfirmBar, ErrorCallout, LoadingBar, openSafeExternalUrl, SubViewHeader } from './shared'
 
@@ -70,7 +70,7 @@ export function PipelineRunDetailView() {
 
   const headerBar = (
     <SubViewHeader
-      backLabel="← 返回流水线列表"
+      backLabel={getDetailBackLabel('pipelines', '← 返回流水线列表')}
       onBack={closePipelineRunDetail}
       refreshing={loading && Boolean(detail)}
       actions={

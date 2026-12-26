@@ -2,6 +2,17 @@
 
 import { atom, files, plugin, read, set, type Tone } from 'orca'
 import {
+  activeCrKeyAtom,
+  activeRunKeyAtom,
+  activeWorkitemIdAtom,
+  clearDetailBackStack,
+  getCurrentDetailRoute,
+  popDetailBackRoute,
+  pushDetailBackRoute,
+  registerDetailOpener,
+  reopenDetailRoute
+} from './state/core'
+import {
   autoRefreshOnTriggerAtom,
   EMPTY_PAGINATION,
   formatDateTime,
@@ -16,6 +27,8 @@ import {
   showFeedback,
   swrCacheAtom
 } from './panel-state'
+
+export { activeRunKeyAtom }
 import type {
   FlowJobActionKind,
   FlowJobLog,
@@ -52,7 +65,6 @@ export const flowTriggerEnvsAtom = atom<string>('')
 export const flowTriggerSubmittingAtom = atom<boolean>(false)
 export const flowTriggerErrorAtom = atom<string | null>(null)
 
-export const activeRunKeyAtom = atom<{ pipelineId: string; runId: string; pipelineName: string } | null>(null)
 export const flowRunDetailAtom = atom<FlowPipelineRunDetail | null>(null)
 export const flowRunDetailLoadingAtom = atom<boolean>(false)
 export const flowRunDetailErrorAtom = atom<YunxiaoError | null>(null)
@@ -426,10 +438,26 @@ export async function triggerSelectedPipeline(): Promise<void> {
 export async function openPipelineRunDetail(
   pipelineId: string,
   pipelineRunId: string,
-  pipelineName: string
+  pipelineName: string,
+  opts?: { pushCurrent?: boolean; preserveStack?: boolean }
 ): Promise<void> {
   const runId = flowRunSeq
   const seq = ++runDetailReqSeq
+  const curRoute = getCurrentDetailRoute()
+  if (opts?.pushCurrent) {
+    if (
+      curRoute &&
+      !(
+        curRoute.kind === 'pipeline' &&
+        curRoute.pipelineId === pipelineId &&
+        curRoute.runId === pipelineRunId
+      )
+    ) {
+      pushDetailBackRoute(curRoute)
+    }
+  } else if (!opts?.preserveStack) {
+    clearDetailBackStack()
+  }
   const prevKey = read(activeRunKeyAtom)
   const prevDetail = read(flowRunDetailAtom)
   const isSameRun = Boolean(
@@ -440,6 +468,8 @@ export async function openPipelineRunDetail(
   )
   const wasActive = isSameRun && prevDetail ? isFlowActiveStatus(prevDetail.status) : false
 
+  set(activeWorkitemIdAtom, null)
+  set(activeCrKeyAtom, null)
   set(activeRunKeyAtom, { pipelineId, runId: pipelineRunId, pipelineName })
   set(flowRunDetailLoadingAtom, true)
   set(flowRunDetailErrorAtom, null)
@@ -486,7 +516,7 @@ export async function openPipelineRunDetail(
 
 export function refreshPipelineRunDetail(): void {
   const key = read(activeRunKeyAtom)
-  if (key) void openPipelineRunDetail(key.pipelineId, key.runId, key.pipelineName)
+  if (key) void openPipelineRunDetail(key.pipelineId, key.runId, key.pipelineName, { preserveStack: true })
 }
 
 export function closePipelineRunDetail(): void {
@@ -500,7 +530,15 @@ export function closePipelineRunDetail(): void {
   set(flowJobLogAtom, null)
   set(flowJobLogErrorAtom, null)
   set(flowConfirmStopJobIdAtom, null)
+  const prev = popDetailBackRoute()
+  if (prev) reopenDetailRoute(prev)
 }
+
+registerDetailOpener('pipeline', (route) => {
+  void openPipelineRunDetail(route.pipelineId, route.runId, route.pipelineName, {
+    preserveStack: true
+  })
+})
 
 export function closePipelineJobLog(): void {
   jobLogReqSeq += 1

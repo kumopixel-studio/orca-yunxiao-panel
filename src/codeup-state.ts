@@ -2,7 +2,17 @@
 
 import { atom, files, plugin, read, set, type Tone } from 'orca'
 import {
-  closeDetail,
+  activeCrKeyAtom,
+  activeRunKeyAtom,
+  activeWorkitemIdAtom,
+  clearDetailBackStack,
+  getCurrentDetailRoute,
+  popDetailBackRoute,
+  pushDetailBackRoute,
+  registerDetailOpener,
+  reopenDetailRoute
+} from './state/core'
+import {
   EMPTY_PAGINATION,
   formatDateTime,
   getPrefs,
@@ -22,7 +32,6 @@ import {
   promptTemplatesAtom,
   recordWorkitemPrLink,
   saveSwrCachePatch,
-  setActiveModule,
   showFeedback,
   swrCacheAtom,
   transitionWorkitemFromExternal,
@@ -31,6 +40,8 @@ import {
   workitemsAtom,
   workspaceLinksAtom
 } from './panel-state'
+
+export { activeCrKeyAtom }
 import type {
   CodeupBranch,
   CodeupChangeRequest,
@@ -75,7 +86,6 @@ export const codeupSearchDraftAtom = atom<string>('')
 export const codeupSearchActiveAtom = atom<string>('')
 
 // Detail state.
-export const activeCrKeyAtom = atom<{ repoId: string; localId: string } | null>(null)
 export const crDetailAtom = atom<CodeupChangeRequestDetail | null>(null)
 export const crDetailTabAtom = atom<'overview' | 'diffs' | 'comments'>('overview')
 export const crDetailLoadingAtom = atom<boolean>(false)
@@ -286,9 +296,9 @@ export function resolveLinkedWorkitemForCr(
 }
 
 export function navigateToChangeRequest(repoId: string, localId: string): void {
-  closeDetail()
-  setActiveModule('pr')
-  void openChangeRequestDetail(repoId, localId)
+  void openChangeRequestDetail(repoId, localId, {
+    pushCurrent: Boolean(getCurrentDetailRoute())
+  })
 }
 
 export function formatReviewerOpinion(
@@ -468,9 +478,21 @@ export function goToCodeupPage(nextPage: number): void {
   void loadChangeRequests(page)
 }
 
-export async function openChangeRequestDetail(repoId: string, localId: string): Promise<void> {
+export async function openChangeRequestDetail(
+  repoId: string,
+  localId: string,
+  opts?: { pushCurrent?: boolean; preserveStack?: boolean }
+): Promise<void> {
   if (!repoId || !localId) return
   const runId = codeupRunId
+  const curRoute = getCurrentDetailRoute()
+  if (opts?.pushCurrent) {
+    if (curRoute && !(curRoute.kind === 'pr' && curRoute.repoId === repoId && curRoute.localId === localId)) {
+      pushDetailBackRoute(curRoute)
+    }
+  } else if (!opts?.preserveStack) {
+    clearDetailBackStack()
+  }
   const prev = read(activeCrKeyAtom)
   const currentDetail = read(crDetailAtom)
   const isSameCr = Boolean(
@@ -494,6 +516,8 @@ export async function openChangeRequestDetail(repoId: string, localId: string): 
   set(crCommentErrorAtom, null)
   set(crReviewErrorAtom, null)
   set(crMergeErrorAtom, null)
+  set(activeWorkitemIdAtom, null)
+  set(activeRunKeyAtom, null)
   set(activeCrKeyAtom, { repoId, localId })
   set(crDetailLoadingAtom, true)
   set(crDetailErrorAtom, null)
@@ -522,7 +546,7 @@ export async function openChangeRequestDetail(repoId: string, localId: string): 
 
 export function refreshChangeRequestDetail(): void {
   const key = read(activeCrKeyAtom)
-  if (key) void openChangeRequestDetail(key.repoId, key.localId)
+  if (key) void openChangeRequestDetail(key.repoId, key.localId, { preserveStack: true })
 }
 
 export function closeChangeRequestDetail(): void {
@@ -531,7 +555,13 @@ export function closeChangeRequestDetail(): void {
   set(crDetailAtom, null)
   set(crDetailErrorAtom, null)
   set(crDetailLoadingAtom, false)
+  const prev = popDetailBackRoute()
+  if (prev) reopenDetailRoute(prev)
 }
+
+registerDetailOpener('pr', (route) => {
+  void openChangeRequestDetail(route.repoId, route.localId, { preserveStack: true })
+})
 
 export async function submitCrComment(): Promise<void> {
   const detail = read(crDetailAtom)
@@ -1226,9 +1256,10 @@ export async function submitCreateChangeRequest(): Promise<void> {
     }
 
     showFeedback('success', `已创建 PR #${res.data.localId}${commentNote}`)
-    setActiveModule('pr')
     void loadChangeRequests(1)
-    void openChangeRequestDetail(resolvedRepoId, res.data.localId)
+    void openChangeRequestDetail(resolvedRepoId, res.data.localId, {
+      pushCurrent: Boolean(getCurrentDetailRoute())
+    })
   } catch (err) {
     if (runId !== codeupRunId) return
     set(createCrSubmittingAtom, false)

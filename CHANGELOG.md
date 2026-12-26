@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.0.1 (2026-12-26)
+- **修复返回页签错位问题**：
+  - 移除 `FocusView`、`WorkspaceContextBar`、`WorkItemDetailView`、`ChangeRequestDetailView` 与 `submitCreateChangeRequest` 在跨模块打开详情/新建表单时强行改写 `activeModule` 的行为，确保从哪个 Tab 打开就返回哪个 Tab，并显示准确的返回文案（如 `← 返回聚焦`、`← 返回工作项详情`、`← 返回 PR 详情`）。
+  - 在 `src/state/core.ts` 中新增内存态 `activeModuleOverrideAtom`（锁定当前页签，避免异步 `storage` 同步回滚）与 `detailBackStackAtom`（支持工作项 ↔ PR ↔ 流水线多层详情返回栈）。
+  - 调整 `src/panel.tsx` 渲染优先级使 `WorkspaceComposerView` 始终位于工具子视图之上（修复从 `DevOpsView` 点击「生成自动化测试」或从 `ReportView` 点击「让 Agent 润色」后返回路径丢失），并为各 `<Tabs>` 补充唯一 `key`。
+  - 新增聚焦/工作项/PR 三条完整跨模块往返回归测试。
+
 ## v1.0.0 (2026-12-26)
 - **聚焦收件箱彻底修复（消除过时/无法删除/无法完成）**：
   - Flow CI 失败聚合改为拉取最近运行（`status: 'all'`）并按 `pipelineId` 仅保留**最新一次且 14 天内失败**的记录，彻底消除已被修复或数周前的历史失败噪声。
