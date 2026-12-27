@@ -1,0 +1,165 @@
+name: Auto Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  auto-release:
+    if: "!startsWith(github.event.head_commit.message, 'chore(release):') && !contains(github.event.head_commit.message, '[skip release]')"
+    runs-on: ubuntu-latest
+    outputs:
+      released: ${{ steps.release_calc.outputs.released }}
+      version: ${{ steps.release_calc.outputs.version }}
+      tag: ${{ steps.release_calc.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Calculate bump, update manifest & changelog, push tag
+        id: release_calc
+        run: |
+          node <<'EOF'
+          const { execFileSync } = require('node:child_process');
+          const fs = require('node:fs');
+
+          function git(...args) {
+            return execFileSync('git', args, { encoding: 'utf8' }).trim();
+          }
+          function parseSemver(v) {
+            const m = String(v).replace(/^v/, '').match(/^(\d+)\.(\d+)\.(\d+)/);
+            if (!m) return null;
+            return [Number(m[1]), Number(m[2]), Number(m[3])];
+          }
+          function cmpSemver(a, b) {
+            for (let i = 0; i < 3; i++) {
+              if (a[i] !== b[i]) return a[i] - b[i];
+            }
+            return 0;
+          }
+
+          const tags = git('tag', '-l', 'v*', '--sort=-v:refname')
+            .split(/\r?\n/)
+            .filter(Boolean);
+          const latestTag = tags[0] || '';
+          const range = latestTag ? `${latestTag}..HEAD` : 'HEAD';
+          const logOut = git('log', range, '--format=%s%x1f%b%x1e');
+          const commits = logOut
+            .split('\x1e')
+            .map((raw) => raw.trim())
+            .filter(Boolean)
+            .map((entry) => {
+              const [subject, body = ''] = entry.split('\x1f');
+              return { subject: subject.trim(), body: body.trim() };
+            })
+            .filter((c) => !c.subject.startsWith('chore(release):'));
+
+          if (commits.length === 0) {
+            console.log('No new commits since', latestTag || 'root');
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, 'released=false\n');
+            process.exit(0);
+          }
+
+          const manifest = JSON.parse(fs.readFileSync('orca-plugin.json', 'utf8'));
+          const manifestVer = parseSemver(manifest.version);
+          const tagVer = latestTag ? parseSemver(latestTag) : null;
+
+          let nextVersion = manifest.version;
+          let bump = 'none';
+
+          if (!tagVer || (manifestVer && cmpSemver(manifestVer, tagVer) > 0)) {
+            // Manifest version was already manually bumped above latest tag; honor it.
+            bump = 'manual';
+            nextVersion = manifest.version;
+          } else {
+            for (const c of commits) {
+              if (/BREAKING CHANGE/i.test(c.body) || /^[a-z]+(\([^)]+\))?!:/.test(c.subject)) {
+                bump = 'major';
+                break;
+              }
+              if (/^feat(\([^)]+\))?:/i.test(c.subject)) {
+                bump = 'minor';
+              } else if (bump === 'none' && /^(fix|perf)(\([^)]+\))?:/i.test(c.subject)) {
+                bump = 'patch';
+              }
+            }
+            if (bump === 'none') {
+              console.log('Only non-releasing commits since', latestTag);
+              fs.appendFileSync(process.env.GITHUB_OUTPUT, 'released=false\n');
+              process.exit(0);
+            }
+            const [maj, min, pat] = tagVer;
+            if (bump === 'major') nextVersion = `${maj + 1}.0.0`;
+            else if (bump === 'minor') nextVersion = `${maj}.${min + 1}.0`;
+            else nextVersion = `${maj}.${min}.${pat + 1}`;
+          }
+
+          const tag = `v${nextVersion}`;
+          const existingTags = new Set(tags);
+          if (existingTags.has(tag)) {
+            console.log(`Tag ${tag} already exists, skipping.`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, 'released=false\n');
+            process.exit(0);
+          }
+
+          if (bump !== 'manual') {
+            manifest.version = nextVersion;
+            fs.writeFileSync('orca-plugin.json', `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+
+            const today = new Date().toISOString().slice(0, 10);
+            const bullets = commits.map((c) => `- ${c.subject}`).join('\n');
+            const section = `## ${tag} (${today})\n${bullets}\n\n`;
+            const changelog = fs.readFileSync('CHANGELOG.md', 'utf8');
+            const updatedChangelog = changelog.startsWith('# Changelog')
+              ? changelog.replace(/^# Changelog\r?\n+/, `# Changelog\n\n${section}`)
+              : `# Changelog\n\n${section}${changelog}`;
+            fs.writeFileSync('CHANGELOG.md', updatedChangelog, 'utf8');
+
+            execFileSync('git', ['config', 'user.name', 'github-actions[bot]']);
+            execFileSync('git', ['config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com']);
+            execFileSync('git', ['add', 'orca-plugin.json', 'CHANGELOG.md']);
+            execFileSync('git', ['commit', '-m', `chore(release): ${tag} [skip release]`]);
+            execFileSync('git', ['push', 'origin', 'HEAD:main']);
+          }
+
+          execFileSync('git', ['tag', '-a', tag, '-m', `Release ${tag}`]);
+          execFileSync('git', ['push', 'origin', tag]);
+
+          const notes = commits.map((c) => `- ${c.subject}`).join('\n');
+          fs.writeFileSync('release-notes.md', `## ${tag}\n\n${notes}\n`, 'utf8');
+
+          const archive = `orca-yunxiao-panel-${tag}.tar.gz`;
+          execFileSync('tar', [
+            '-czf',
+            archive,
+            'orca-plugin.json',
+            'README.md',
+            'CHANGELOG.md',
+            'LICENSE',
+            'assets',
+            'src',
+            'editor',
+            'templates'
+          ]);
+
+          fs.appendFileSync(
+            process.env.GITHUB_OUTPUT,
+            `released=true\nversion=${nextVersion}\ntag=${tag}\narchive=${archive}\n`
+          );
+          console.log(`Prepared release ${tag} (${bump})`);
+          EOF
+      - name: Publish GitHub Release
+        if: steps.release_calc.outputs.released == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release_calc.outputs.tag }}
+          name: ${{ steps.release_calc.outputs.tag }}
+          body_path: release-notes.md
+          files: ${{ steps.release_calc.outputs.archive }}

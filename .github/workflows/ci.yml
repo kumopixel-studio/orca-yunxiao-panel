@@ -14,26 +14,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Validate manifest JSON
-        run: |
-          node -e "
-            const fs = require('fs');
-            const m = JSON.parse(fs.readFileSync('orca-plugin.json', 'utf8'));
-            if (m.manifestVersion !== 2) throw new Error('manifestVersion must be 2');
-            if (!m.version || !/^\d+\.\d+\.\d+/.test(m.version)) throw new Error('invalid version');
-            if (!m.engines || !m.engines.orca) throw new Error('engines.orca required');
-            console.log('Manifest OK:', m.id, m.version, m.engines.orca);
-          "
-      - name: Validate custom editor JSON template
-        run: |
-          node -e "
-            const fs = require('fs');
-            const tpl = JSON.parse(fs.readFileSync('templates/empty.yunxiao-board.json', 'utf8'));
-            if (tpl.schemaVersion !== 1 || !Array.isArray(tpl.columns)) throw new Error('invalid board template');
-            console.log('Board template OK:', tpl.columns.length, 'columns');
-          "
+      - name: Verify manifest, templates, and panel boundaries
+        run: node scripts/verify-repo.mjs
       - name: Check JS syntax of custom editor script
         run: node --check editor/board.js
+      - name: Check JS syntax of workflow scripts
+        run: node --check scripts/verify-repo.mjs
 
   release:
     needs: verify
@@ -51,6 +37,7 @@ jobs:
             orca-plugin.json \
             README.md \
             CHANGELOG.md \
+            LICENSE \
             assets \
             src \
             editor \

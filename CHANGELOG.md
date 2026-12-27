@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.1.0 (2026-12-28)
+- **支持云效 Region 版与浏览器 OAuth 登录**（PR #2 by @lumeijin）：
+  - 当 `apiBaseUrl` 指向非中心站 Region 实例域名时自动移除 `/organizations/{organizationId}` 路径段，兼容 Region 版 OpenAPI。
+  - 新增浏览器 OAuth 2.0 登录流程（Authorization Code + PKCE S256 + DCR + 回环回调），访问令牌与刷新凭据仅保存于 Orca 加密存储，过期前自动刷新。
+  - 在 `ConnectView` 中支持切换中心站与 Region 实例域名。
+- **自动化 CI/CD、免费 AI 审查与无感发版**：
+  - 增强 `ci.yml` 校验（新增 `scripts/verify-repo.mjs` 检查 Manifest、模板与面板零 `node:*` 边界）。
+  - 新增 `.github/workflows/ai-review.yml`：使用 **GitHub Models**（内置免费 `models: read`，无需外部 API Key）自动审查 PR diff、强制敏感路径高风险兜底，低风险且 CI 全绿自动 Squash 合并，高风险支持维护者回复 `/merge` 合并。
+  - 新增 `.github/workflows/auto-release.yml`：合并到 `main` 后按 Conventional Commits 自动递增 `orca-plugin.json` 版本、更新 `CHANGELOG.md`、打 `v*` tag 并打包发布 GitHub Release。
+
 ## v1.0.3 (2026-12-26)
 - **公开发布视觉资产（Catalog Ready）**：
   - 新增品牌应用图标 `assets/icon.png`（384×384 PNG，218 KB），并同步挂载至 `customEditors` 与 `newFiles` 菜单图标。
